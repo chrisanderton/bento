@@ -971,12 +971,14 @@ func (t *Type) TriggerCloseNow() {
 // WaitForClose is a blocking call to wait until the component has finished
 // shutting down and cleaning up resources.
 func (t *Type) WaitForClose(ctx context.Context) error {
+	// Preserve resource error causes so callers can distinguish an interrupted
+	// cleanup wait from a resource failure and join incomplete cleanup later.
 	if err := t.inputs.Walk(func(name string, i **InputWrapper, set func(i **InputWrapper)) error {
 		if i == nil {
 			return nil
 		}
 		if err := (*i).WaitForClose(ctx); err != nil {
-			return fmt.Errorf("resource '%s' failed to cleanly shutdown: %v", name, err)
+			return fmt.Errorf("resource '%s' failed to cleanly shutdown: %w", name, err)
 		}
 		set(nil)
 		return nil
@@ -989,7 +991,7 @@ func (t *Type) WaitForClose(ctx context.Context) error {
 			return nil
 		}
 		if err := (*c).Close(ctx); err != nil {
-			return fmt.Errorf("resource '%s' failed to cleanly shutdown: %v", name, err)
+			return fmt.Errorf("resource '%s' failed to cleanly shutdown: %w", name, err)
 		}
 		set(nil)
 		return nil
@@ -1002,7 +1004,7 @@ func (t *Type) WaitForClose(ctx context.Context) error {
 			return nil
 		}
 		if err := (*p).Close(ctx); err != nil {
-			return fmt.Errorf("resource '%s' failed to cleanly shutdown: %v", name, err)
+			return fmt.Errorf("resource '%s' failed to cleanly shutdown: %w", name, err)
 		}
 		set(nil)
 		return nil
@@ -1015,7 +1017,7 @@ func (t *Type) WaitForClose(ctx context.Context) error {
 			return nil
 		}
 		if err := (*r).Close(ctx); err != nil {
-			return fmt.Errorf("resource '%s' failed to cleanly shutdown: %v", name, err)
+			return fmt.Errorf("resource '%s' failed to cleanly shutdown: %w", name, err)
 		}
 		set(nil)
 		return nil
@@ -1028,7 +1030,7 @@ func (t *Type) WaitForClose(ctx context.Context) error {
 			return nil
 		}
 		if err := (*o).WaitForClose(ctx); err != nil {
-			return fmt.Errorf("resource '%s' failed to cleanly shutdown: %v", name, err)
+			return fmt.Errorf("resource '%s' failed to cleanly shutdown: %w", name, err)
 		}
 		set(nil)
 		return nil
