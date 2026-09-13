@@ -20,12 +20,13 @@ import (
 // Stream executes a full Bento stream and provides methods for performing
 // status checks, terminating the stream, and blocking until the stream ends.
 type Stream struct {
-	strm    *stream.Type
-	httpAPI *api.Type
-	strmMut sync.Mutex
-	hasRun  bool
-	shutSig *shutdown.Signaller
-	onStart func()
+	strm        *stream.Type
+	httpAPI     *api.Type
+	strmMut     sync.Mutex
+	hasRun      bool
+	shutSig     *shutdown.Signaller
+	onStart     func()
+	initialized chan struct{}
 
 	conf   stream.Config
 	mgr    *manager.Type
@@ -44,14 +45,15 @@ func newStream(
 	onStart func(),
 ) *Stream {
 	return &Stream{
-		conf:    conf,
-		httpAPI: httpAPI,
-		mgr:     mgr,
-		stats:   stats,
-		tracer:  tracer,
-		logger:  logger,
-		shutSig: shutdown.NewSignaller(),
-		onStart: onStart,
+		conf:        conf,
+		httpAPI:     httpAPI,
+		mgr:         mgr,
+		stats:       stats,
+		tracer:      tracer,
+		logger:      logger,
+		shutSig:     shutdown.NewSignaller(),
+		onStart:     onStart,
+		initialized: make(chan struct{}),
 	}
 }
 
@@ -81,6 +83,7 @@ func (s *Stream) Run(ctx context.Context) (err error) {
 		return err
 	}
 
+	close(s.initialized)
 	if s.httpAPI != nil {
 		go func() {
 			_ = s.httpAPI.ListenAndServe()
@@ -94,6 +97,15 @@ func (s *Stream) Run(ctx context.Context) (err error) {
 	case <-ctx.Done():
 	}
 	return ctx.Err()
+}
+
+// Initialized returns a channel closed after successful pipeline construction
+// and Consume wiring, before the asynchronous function consumer is launched.
+// The channel is available before Run and remains open if construction fails.
+// It records initialization, not current connectivity, consumer activity, or
+// HTTP listener readiness. Observe Run's return separately for failure or exit.
+func (s *Stream) Initialized() <-chan struct{} {
+	return s.initialized
 }
 
 // StopWithin attempts to close the stream within the specified timeout period.
