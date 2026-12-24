@@ -50,7 +50,6 @@ func TestInfluxCloseJoinsActivePoll(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
-	t.Cleanup(unblock)
 	var first sync.Once
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/ping" {
@@ -63,6 +62,7 @@ func TestInfluxCloseJoinsActivePoll(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(server.Close)
+	t.Cleanup(unblock)
 	i := fromYAML(t, "url: %s\ndb: probe\ninterval: 1h\nping_interval: 10ms\n", server.URL)
 	t.Cleanup(i.cancel)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
@@ -75,14 +75,22 @@ func TestInfluxCloseJoinsActivePoll(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- i.Close(ctx) }()
 	select {
+	case <-i.ctx.Done():
+	case <-ctx.Done():
+		t.Fatal("Close did not cancel polling")
+	}
+	select {
 	case err := <-done:
-		t.Errorf("Close while poll blocked = %v, want joined poll", err)
-		unblock()
-		return
-	case <-time.After(50 * time.Millisecond):
+		t.Fatalf("Close returned %v while the poll was blocked", err)
+	default:
 	}
 	unblock()
-	if err := <-done; err != nil {
-		t.Errorf("Close after poll released = %v, want nil", err)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("Close after poll released = %v, want nil", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("Close did not finish after poll release")
 	}
 }
