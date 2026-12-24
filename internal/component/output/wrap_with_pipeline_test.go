@@ -149,8 +149,8 @@ select_parts:
 	conf := output.NewConfig()
 	conf.Processors = append(conf.Processors, firstProc)
 
-	newOutput, err := output.WrapWithPipelines(
-		mockOut,
+	newOutput, err := output.NewWithPipelines(
+		func() (output.Streamed, error) { return mockOut, nil },
 		func() (processor.Pipeline, error) {
 			proc, err := mock.NewManager().NewProcessor(firstProc)
 			if err != nil {
