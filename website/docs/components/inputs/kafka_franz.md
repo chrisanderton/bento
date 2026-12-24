@@ -106,8 +106,11 @@ This input adds the following metadata fields to each message:
 - kafka_timestamp_unix
 - kafka_timestamp_unix_ms
 - kafka_tombstone_message
-- All record headers
+- Record headers
 ```
+
+If a header has the same name as a built-in field, the record metadata takes precedence in both header modes.
+A record with a nil key omits `kafka_key` even if a header has that name. An empty key sets `kafka_key` to an empty string.
 
 
 ## Fields

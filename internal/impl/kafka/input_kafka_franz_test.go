@@ -458,3 +458,100 @@ consumer_group: bar
 		})
 	}
 }
+
+func TestRecordToMessagePreservesBuiltInMetadata(t *testing.T) {
+	ts := time.UnixMilli(1700000123456).UTC()
+
+	for _, multiHeader := range []bool{false, true} {
+		t.Run(fmt.Sprintf("multi_header_%t", multiHeader), func(t *testing.T) {
+			conf, err := franzKafkaInputConfig().ParseYAML(fmt.Sprintf(`
+seed_brokers: [localhost:9092]
+topics: [orders]
+consumer_group: bar
+multi_header: %t
+`, multiHeader), nil)
+			require.NoError(t, err)
+
+			input, err := newFranzKafkaReaderFromConfig(conf, service.MockResources())
+			require.NoError(t, err)
+
+			collidingHeaders := []kgo.RecordHeader{
+				{Key: "kafka_key", Value: []byte("spoofed-key")},
+				{Key: "kafka_topic", Value: []byte("spoofed-topic")},
+				{Key: "kafka_partition", Value: []byte("99")},
+				{Key: "kafka_offset", Value: []byte("9999")},
+				{Key: "kafka_timestamp_unix", Value: []byte("0")},
+				{Key: "kafka_timestamp_unix_ms", Value: []byte("0")},
+				{Key: "kafka_tombstone_message", Value: []byte("true")},
+				{Key: "x_custom_header", Value: []byte("first")},
+				{Key: "x_custom_header", Value: []byte("second")},
+			}
+
+			msg := input.recordToMessage(&kgo.Record{
+				Key:       []byte("actual-key"),
+				Value:     []byte(`{"id":1}`),
+				Topic:     "orders",
+				Partition: 2,
+				Offset:    42,
+				Timestamp: ts,
+				Headers:   collidingHeaders,
+			}).msg
+
+			gotKey, ok := msg.MetaGetMut("kafka_key")
+			require.True(t, ok)
+			assert.Equal(t, "actual-key", gotKey)
+
+			gotTopic, ok := msg.MetaGetMut("kafka_topic")
+			require.True(t, ok)
+			assert.Equal(t, "orders", gotTopic)
+
+			gotPartition, ok := msg.MetaGetMut("kafka_partition")
+			require.True(t, ok)
+			assert.Equal(t, 2, gotPartition)
+
+			gotOffset, ok := msg.MetaGetMut("kafka_offset")
+			require.True(t, ok)
+			assert.Equal(t, 42, gotOffset)
+
+			gotTSUnix, ok := msg.MetaGetMut("kafka_timestamp_unix")
+			require.True(t, ok)
+			assert.Equal(t, ts.Unix(), gotTSUnix)
+
+			gotTSUnixMS, ok := msg.MetaGetMut("kafka_timestamp_unix_ms")
+			require.True(t, ok)
+			assert.Equal(t, ts.UnixMilli(), gotTSUnixMS)
+
+			gotTombstone, ok := msg.MetaGetMut("kafka_tombstone_message")
+			require.True(t, ok)
+			assert.Equal(t, false, gotTombstone)
+
+			gotCustom, ok := msg.MetaGetMut("x_custom_header")
+			require.True(t, ok)
+			if multiHeader {
+				assert.Equal(t, []any{"first", "second"}, gotCustom)
+			} else {
+				assert.Equal(t, "second", gotCustom)
+			}
+
+			tombstoneMsg := input.recordToMessage(&kgo.Record{
+				Key:       nil,
+				Value:     nil,
+				Topic:     "orders",
+				Partition: 1,
+				Offset:    7,
+				Timestamp: ts,
+				Headers: []kgo.RecordHeader{
+					{Key: "kafka_key", Value: []byte("spoofed-key")},
+					{Key: "kafka_tombstone_message", Value: []byte("false")},
+				},
+			}).msg
+
+			_, hasKey := tombstoneMsg.MetaGetMut("kafka_key")
+			assert.False(t, hasKey)
+
+			gotTombstone, ok = tombstoneMsg.MetaGetMut("kafka_tombstone_message")
+			require.True(t, ok)
+			assert.Equal(t, true, gotTombstone)
+		})
+	}
+}

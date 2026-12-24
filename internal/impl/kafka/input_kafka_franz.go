@@ -51,8 +51,11 @@ This input adds the following metadata fields to each message:
 - kafka_timestamp_unix
 - kafka_timestamp_unix_ms
 - kafka_tombstone_message
-- All record headers
+- Record headers
 ` + "```" + `
+
+If a header has the same name as a built-in field, the record metadata takes precedence in both header modes.
+A record with a nil key omits ` + "`kafka_key`" + ` even if a header has that name. An empty key sets ` + "`kafka_key`" + ` to an empty string.
 `).
 		Field(service.NewStringListField("seed_brokers").
 			Description("A list of broker addresses to connect to in order to establish connections. If an item of the list contains commas it will be expanded into multiple addresses.").
@@ -517,15 +520,6 @@ type msgWithRecord struct {
 
 func (f *franzKafkaReader) recordToMessage(record *kgo.Record) *msgWithRecord {
 	msg := service.NewMessage(record.Value)
-	if record.Key != nil {
-		msg.MetaSetMut("kafka_key", string(record.Key))
-	}
-	msg.MetaSetMut("kafka_topic", record.Topic)
-	msg.MetaSetMut("kafka_partition", int(record.Partition))
-	msg.MetaSetMut("kafka_offset", int(record.Offset))
-	msg.MetaSetMut("kafka_timestamp_unix", record.Timestamp.Unix())
-	msg.MetaSetMut("kafka_timestamp_unix_ms", record.Timestamp.UnixMilli())
-	msg.MetaSetMut("kafka_tombstone_message", record.Value == nil)
 	if f.multiHeader {
 		// in multi header mode we gather headers so we can encode them as lists
 		headers := map[string][]any{}
@@ -542,6 +536,18 @@ func (f *franzKafkaReader) recordToMessage(record *kgo.Record) *msgWithRecord {
 			msg.MetaSetMut(hdr.Key, string(hdr.Value))
 		}
 	}
+
+	if record.Key != nil {
+		msg.MetaSetMut("kafka_key", string(record.Key))
+	} else {
+		msg.MetaDelete("kafka_key")
+	}
+	msg.MetaSetMut("kafka_topic", record.Topic)
+	msg.MetaSetMut("kafka_partition", int(record.Partition))
+	msg.MetaSetMut("kafka_offset", int(record.Offset))
+	msg.MetaSetMut("kafka_timestamp_unix", record.Timestamp.Unix())
+	msg.MetaSetMut("kafka_timestamp_unix_ms", record.Timestamp.UnixMilli())
+	msg.MetaSetMut("kafka_tombstone_message", record.Value == nil)
 
 	// The record lives on for checkpointing, but we don't need the contents
 	// going forward so discard these. This looked fine to me but could
