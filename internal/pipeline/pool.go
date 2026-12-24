@@ -159,7 +159,7 @@ func (p *Pool) TriggerCloseNow() {
 		go func() {
 			// Workers share these processors. Before startup there are no worker
 			// loops to join, so close the shared resources once, not per worker.
-			p.closeErr = closeProcessors(p.msgProcessors)
+			p.closeErr = CloseProcessors(p.msgProcessors)
 			close(p.messagesOut)
 			p.shutSig.TriggerHasStopped()
 		}()
