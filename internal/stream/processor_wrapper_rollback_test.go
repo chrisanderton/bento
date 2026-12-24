@@ -33,10 +33,26 @@ func TestProcessorWrapperConstructionRollback(t *testing.T) {
 					_, err = input.WrapWithPipeline(endpoint, factory)
 				} else {
 					endpoint.consumeErr = buildErr
-					_, err = output.WrapWithPipeline(endpoint, factory)
+					open := func() (output.Streamed, error) {
+						if failure == "factory" {
+							t.Fatal("output opened before all processors were available")
+						}
+						return endpoint, nil
+					}
+					if failure == "factory" {
+						// Pipelines are built from the output back towards the input.
+						_, err = output.NewWithPipelines(open, factory, func() (processor.Pipeline, error) {
+							return pipe, nil
+						})
+						if !errors.Is(err, buildErr) || !errors.Is(err, pipeErr) || pipe.closes != 1 || pipe.waits != 1 {
+							t.Errorf("rollback of earlier pipeline: error=%v closes=%d waits=%d", err, pipe.closes, pipe.waits)
+						}
+						return
+					}
+					_, err = output.NewWithPipelines(open, factory)
 				}
 				if !errors.Is(err, buildErr) || !errors.Is(err, endpointErr) {
-					t.Errorf("WrapWithPipeline(%s, %s) = %v, want construction and endpoint cleanup causes", kind, failure, err)
+					t.Errorf("wrapper construction (%s, %s) = %v, want construction and endpoint cleanup causes", kind, failure, err)
 				}
 				if endpoint.closes != 1 || endpoint.waits != 1 {
 					t.Errorf("endpoint cleanup: closes=%d waits=%d, want 1 each", endpoint.closes, endpoint.waits)

@@ -18,18 +18,6 @@ type WithPipeline struct {
 	pipe iprocessor.Pipeline
 }
 
-// WrapWithPipeline routes a processing pipeline directly into an output and
-// returns a type that manages both and acts like an ordinary output.
-func WrapWithPipeline(out Streamed, pipeConstructor iprocessor.PipelineConstructorFunc) (*WithPipeline, error) {
-	pipe, err := pipeConstructor()
-	if err != nil {
-		out.TriggerCloseNow()
-		return nil, errors.Join(err, out.WaitForClose(context.Background()))
-	}
-
-	return attachPipeline(out, pipe)
-}
-
 func attachPipeline(out Streamed, pipe iprocessor.Pipeline) (*WithPipeline, error) {
 	if err := out.Consume(pipe.TransactionChan()); err != nil {
 		out.TriggerCloseNow()
