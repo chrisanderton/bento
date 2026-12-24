@@ -20,6 +20,7 @@ func TestSequenceShutdownPreservesCleanupError(t *testing.T) {
 	}{
 		{"graceful", (*sequenceInput).TriggerStopConsuming},
 		{"hard", (*sequenceInput).TriggerCloseNow},
+		{"natural EOF", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -37,7 +38,11 @@ func TestSequenceShutdownPreservesCleanupError(t *testing.T) {
 				}
 				go p.loop()
 				synctest.Wait()
-				tc.stop(p)
+				if tc.stop == nil {
+					close(source.TChan)
+				} else {
+					tc.stop(p)
+				}
 				synctest.Wait() // The runtime owns a still-pending child cleanup.
 				ctx, cancel := context.WithCancel(t.Context())
 				cancel()
