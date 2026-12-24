@@ -1,7 +1,6 @@
 package processors
 
 import (
-	"context"
 	"errors"
 	"strconv"
 
@@ -23,9 +22,7 @@ func AppendFromConfig(conf output.Config, mgr bundle.NewManagement, pipelines ..
 				pMgr := mgr.IntoPath("processors", strconv.Itoa(j))
 				processors[j], err = pMgr.NewProcessor(procConf)
 				if err != nil {
-					partial := pipeline.NewProcessor(processors[:j]...)
-					partial.TriggerCloseNow()
-					return nil, errors.Join(err, partial.WaitForClose(context.Background()))
+					return nil, errors.Join(err, pipeline.CloseProcessors(processors[:j]))
 				}
 			}
 			return pipeline.NewProcessor(processors...), nil
@@ -38,11 +35,9 @@ func AppendFromConfig(conf output.Config, mgr bundle.NewManagement, pipelines ..
 // manually initializing processors of the config.
 func WrapConstructor(fn func(output.Config, bundle.NewManagement) (output.Streamed, error)) bundle.OutputConstructor {
 	return func(c output.Config, nm bundle.NewManagement, pcf ...processor.PipelineConstructorFunc) (output.Streamed, error) {
-		o, err := fn(c, nm)
-		if err != nil {
-			return nil, err
-		}
 		pcf = AppendFromConfig(c, nm, pcf...)
-		return output.WrapWithPipelines(o, pcf...)
+		return output.NewWithPipelines(func() (output.Streamed, error) {
+			return fn(c, nm)
+		}, pcf...)
 	}
 }
