@@ -27,7 +27,7 @@ func TestSequenceShutdownPreservesCleanupError(t *testing.T) {
 				want := errors.New("child cleanup")
 				done := make(chan struct{})
 				source := &sequenceCleanupInput{
-					Input: mock.Input{TChan: make(chan message.Transaction)},
+					TChan: make(chan message.Transaction),
 					done:  done, err: want,
 				}
 				p := &sequenceInput{

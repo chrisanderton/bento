@@ -18,7 +18,7 @@ func TestDynamicReplacementAllowsCompletedCleanupError(t *testing.T) {
 		done := make(chan struct{})
 		close(done)
 		source := &dynamicCleanupInput{
-			Input: mock.Input{TChan: make(chan message.Transaction)},
+			TChan: make(chan message.Transaction),
 			done:  done, err: want,
 		}
 		logger := &cleanupErrorLog{Modular: log.Noop()}
@@ -49,7 +49,7 @@ func TestDynamicReplacementRetainsInterruptedCleanup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		done := make(chan struct{})
 		source := &dynamicCleanupInput{
-			Input: mock.Input{TChan: make(chan message.Transaction)},
+			TChan: make(chan message.Transaction),
 			done:  done,
 		}
 		p, err := newDynamicFanInInput(map[string]input.Streamed{"source": source}, log.Noop(), nil, nil)
@@ -99,7 +99,7 @@ func TestDynamicShutdownPreservesCleanupError(t *testing.T) {
 				want := errors.New("child cleanup")
 				done := make(chan struct{})
 				source := &dynamicCleanupInput{
-					Input: mock.Input{TChan: make(chan message.Transaction)},
+					TChan: make(chan message.Transaction),
 					done:  done, err: want,
 				}
 				p, err := newDynamicFanInInput(map[string]input.Streamed{"source": source}, log.Noop(), nil, nil)
