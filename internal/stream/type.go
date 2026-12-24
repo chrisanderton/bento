@@ -239,26 +239,16 @@ func (t *Type) StopUnordered(ctx context.Context) (err error) {
 	}
 	t.outputLayer.TriggerCloseNow()
 
-	if err = t.inputLayer.WaitForClose(ctx); err != nil {
-		return
-	}
-
+	// A completed layer can report a cleanup error. Join the other layers
+	// before the stream releases resources they share.
+	err = t.inputLayer.WaitForClose(ctx)
 	if t.bufferLayer != nil {
-		if err = t.bufferLayer.WaitForClose(ctx); err != nil {
-			return
-		}
+		err = errors.Join(err, t.bufferLayer.WaitForClose(ctx))
 	}
-
 	if t.pipelineLayer != nil {
-		if err = t.pipelineLayer.WaitForClose(ctx); err != nil {
-			return
-		}
+		err = errors.Join(err, t.pipelineLayer.WaitForClose(ctx))
 	}
-
-	if err = t.outputLayer.WaitForClose(ctx); err != nil {
-		return
-	}
-	return nil
+	return errors.Join(err, t.outputLayer.WaitForClose(ctx))
 }
 
 // Stop attempts to close the stream within the specified timeout period.
