@@ -11,17 +11,19 @@ import (
 	"github.com/warpstreamlabs/bento/internal/message"
 )
 
+var inputWrappers = []struct {
+	name string
+	wrap func(input.Streamed) input.Streamed
+}{
+	{"flow", wrapWithFlowID},
+	{"trace", func(i input.Streamed) input.Streamed {
+		var count uint64
+		return traceInput(&events{}, &count, i)
+	}},
+}
+
 func TestInputWaitJoinsForwarder(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		wrap func(input.Streamed) input.Streamed
-	}{
-		{"flow", wrapWithFlowID},
-		{"trace", func(i input.Streamed) input.Streamed {
-			var count uint64
-			return traceInput(&events{}, &count, i)
-		}},
-	} {
+	for _, tc := range inputWrappers {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				source := &mock.Input{TChan: make(chan message.Transaction)}
@@ -46,16 +48,7 @@ func TestInputWaitJoinsForwarder(t *testing.T) {
 }
 
 func TestInputWaitPreservesChildError(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		wrap func(input.Streamed) input.Streamed
-	}{
-		{"flow", wrapWithFlowID},
-		{"trace", func(i input.Streamed) input.Streamed {
-			var count uint64
-			return traceInput(&events{}, &count, i)
-		}},
-	} {
+	for _, tc := range inputWrappers {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				want := errors.New("child cleanup")
@@ -73,16 +66,7 @@ func TestInputWaitPreservesChildError(t *testing.T) {
 }
 
 func TestInputWaitCancelledThenFresh(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		wrap func(input.Streamed) input.Streamed
-	}{
-		{"flow", wrapWithFlowID},
-		{"trace", func(i input.Streamed) input.Streamed {
-			var count uint64
-			return traceInput(&events{}, &count, i)
-		}},
-	} {
+	for _, tc := range inputWrappers {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				want := errors.New("child cleanup")
