@@ -87,18 +87,17 @@ func TestBasicWrapPipeline(t *testing.T) {
 		ts: make(chan message.Transaction),
 	}
 
-	// Construction failure now closes the supplied output. Use a separate
-	// fixture whose pre-start cleanup can complete instead of reusing it.
-	closed := make(chan message.Transaction)
-	close(closed)
-	_, err := output.WrapWithPipeline(&mockOutput{ts: closed}, func() (processor.Pipeline, error) {
+	_, err := output.NewWithPipelines(func() (output.Streamed, error) {
+		t.Fatal("output opened after processor construction failed")
+		return nil, nil
+	}, func() (processor.Pipeline, error) {
 		return nil, errors.New("nope")
 	})
-	if err == nil {
-		t.Error("expected error from back constructor")
-	}
+	require.Error(t, err)
 
-	newOutput, err := output.WrapWithPipeline(mockOut, func() (processor.Pipeline, error) {
+	newOutput, err := output.NewWithPipelines(func() (output.Streamed, error) {
+		return mockOut, nil
+	}, func() (processor.Pipeline, error) {
 		return mockPi, nil
 	})
 	if err != nil {
