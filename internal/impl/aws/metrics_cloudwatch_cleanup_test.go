@@ -20,30 +20,43 @@ func TestCloudWatchConcurrentCloseJoinsFinalFlush(t *testing.T) {
 	unblock := func() { release.Do(func() { close(client.release) }) }
 	t.Cleanup(unblock)
 	cw.NewCounterCtor("probe")().Incr(1)
-	first := make(chan error, 1)
-	go func() { first <- cw.Close(t.Context()) }()
-	<-client.entered
-	second := make(chan error, 1)
-	go func() { second <- cw.Close(t.Context()) }()
+	// Cancel the upload at release. A caller that skips the active flush
+	// will return nil instead of the upload error.
+	want := errors.New("final upload failed")
+	client.err = want
+	client.cancel = cw.cancel
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	results := make(chan error, 2)
+	go func() { results <- cw.Close(ctx) }()
 	select {
-	case err := <-second:
-		t.Errorf("Second Close before final flush finished = %v, want joined first Close", err)
-		unblock()
-		if err := <-first; err != nil {
-			t.Errorf("First Close = %v, want successful final flush", err)
-		}
-		return
-	case <-time.After(50 * time.Millisecond):
+	case <-client.entered:
+	case <-ctx.Done():
+		t.Fatal("final upload did not start")
+	}
+	started := make(chan struct{})
+	go func() {
+		close(started)
+		results <- cw.Close(ctx)
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("second caller did not start")
 	}
 	unblock()
-	if err := <-first; err != nil {
-		t.Errorf("First Close = %v, want nil", err)
+	for range 2 {
+		select {
+		case err := <-results:
+			if !errors.Is(err, want) {
+				t.Errorf("concurrent Close = %v, want %v", err, want)
+			}
+		case <-ctx.Done():
+			t.Fatal("Close did not finish after upload release")
+		}
 	}
-	if err := <-second; err != nil {
-		t.Errorf("Second Close = %v, want nil", err)
-	}
-	if err := cw.Close(t.Context()); err != nil {
-		t.Errorf("Repeated Close = %v, want nil", err)
+	if err := cw.Close(ctx); !errors.Is(err, want) {
+		t.Errorf("repeated Close = %v, want %v", err, want)
 	}
 	if got := client.calls.Load(); got != 1 {
 		t.Errorf("Final uploads = %d, want exactly one", got)
@@ -72,6 +85,7 @@ type cleanupCloudWatchClient struct {
 	entered chan struct{}
 	release chan struct{}
 	calls   atomic.Int32
+	cancel  context.CancelFunc
 	err     error
 }
 
@@ -81,6 +95,9 @@ func (c *cleanupCloudWatchClient) PutMetricData(ctx context.Context, _ *cloudwat
 	}
 	select {
 	case <-c.release:
+		if c.cancel != nil {
+			c.cancel()
+		}
 		return nil, c.err
 	case <-ctx.Done():
 		return nil, ctx.Err()
