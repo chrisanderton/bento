@@ -225,7 +225,7 @@ func (p *feedbackPipeline) loop() {
 }
 
 func (p *feedbackPipeline) Consume(msgs <-chan message.Transaction) error {
-	err := error(component.ErrAlreadyStarted)
+	err := component.ErrAlreadyStarted
 	p.lifecycleOnce.Do(func() {
 		p.transactionsIn = msgs
 		err = p.pipe.Consume(p.transactionsOut)

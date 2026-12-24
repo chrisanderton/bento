@@ -65,7 +65,7 @@ func TestPartialPipelineConstructionClosesInput(t *testing.T) {
 				t.Fatal(err)
 			}
 			runErr := stream.Run(ctx)
-			wantErr := error(context.Canceled)
+			wantErr := context.Canceled
 			if failOutput {
 				wantErr = startupErr
 			}
