@@ -14,8 +14,8 @@ import (
 func TestBrokerWaitPreservesAllChildErrors(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		firstErr, secondErr := errors.New("first cleanup"), errors.New("second cleanup")
-		a := &cleanupInput{Input: mock.Input{TChan: make(chan message.Transaction)}, err: firstErr}
-		b := &cleanupInput{Input: mock.Input{TChan: make(chan message.Transaction)}, err: secondErr}
+		a := &cleanupInput{TChan: make(chan message.Transaction), err: firstErr}
+		b := &cleanupInput{TChan: make(chan message.Transaction), err: secondErr}
 		p, err := newFanInInputBroker([]input.Streamed{a, b})
 		if err != nil {
 			t.Fatal(err)
