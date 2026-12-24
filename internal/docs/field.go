@@ -140,6 +140,9 @@ type FieldSpec struct {
 
 	omitWhenFn   func(field, parent any) (why string, shouldOmit bool)
 	customLintFn LintFunc
+	// Options can replace the serialized Linter, but an explicit rule still
+	// takes precedence when linting this field in the defining binary.
+	customLintBlobl string
 }
 
 // IsInterpolated indicates that the field supports interpolation functions.
@@ -303,6 +306,7 @@ func (f FieldSpec) OmitWhen(fn func(field, parent any) (why string, shouldOmit b
 // schema.
 func (f FieldSpec) LinterFunc(fn LintFunc) FieldSpec {
 	f.Linter = ""
+	f.customLintBlobl = ""
 	f.customLintFn = fn
 	return f
 }
@@ -328,20 +332,8 @@ func lintsFromAny(line int, v any) (lints []Lint) {
 	return
 }
 
-// LinterBlobl adds a linting function to a field. When linting is performed on
-// a config the provided bloblang mapping will be called with a boxed variant of
-// the field value, allowing it to perform linting on that value, where an array
-// of lints (strings) should be returned.
-//
-// It is important to note that for fields defined as a non-scalar (array,
-// array of arrays, map, etc) the linting rule will be executed on the highest
-// level (array) and also the individual scalar values. If your field is a high
-// level type then make sure your linting rule checks the type of the value
-// provided in order to limit when the linting is performed.
-//
-// Note that a linting rule defined this way will only be effective in the
-// binary that defines it as the function cannot be serialized into a portable
-// schema.
+// Limit the number of compiled mappings retained for the life of the process.
+// Once full, the cache still serves hits and new rules compile on demand.
 const maxCachedBloblLinters = 512
 
 var (
@@ -387,8 +379,23 @@ func compileBloblLinter(blobl string) LintFunc {
 	return fn
 }
 
+// LinterBlobl adds a linting function to a field. When linting is performed on
+// a config the provided bloblang mapping will be called with a boxed variant of
+// the field value, allowing it to perform linting on that value, where an array
+// of lints (strings) should be returned.
+//
+// It is important to note that for fields defined as a non-scalar (array,
+// array of arrays, map, etc) the linting rule will be executed on the highest
+// level (array) and also the individual scalar values. If your field is a high
+// level type then make sure your linting rule checks the type of the value
+// provided in order to limit when the linting is performed.
+//
+// Note that a linting rule defined this way will only be effective in the
+// binary that defines it as the function cannot be serialized into a portable
+// schema.
 func (f FieldSpec) LinterBlobl(blobl string) FieldSpec {
 	f.Linter = blobl
+	f.customLintBlobl = blobl
 	f.customLintFn = nil
 	return f
 }
@@ -434,7 +441,7 @@ func (f FieldSpec) ScrubValue(v any) (any, error) {
 		return v, nil
 	}
 
-	env := bloblang.GlobalEnvironment().OnlyPure()
+	env := bloblang.NewEnvironment().OnlyPure()
 
 	m, err := env.Parse(f.Scrubber)
 	if err != nil {
@@ -453,7 +460,9 @@ func (f FieldSpec) ScrubValue(v any) (any, error) {
 
 func (f FieldSpec) GetLintFunc() LintFunc {
 	fn := f.customLintFn
-	if fn == nil && f.Linter != "" {
+	if f.customLintBlobl != "" {
+		fn = compileBloblLinter(f.customLintBlobl)
+	} else if fn == nil && f.Linter != "" {
 		fn = compileBloblLinter(f.Linter)
 	}
 	if f.Interpolated {
