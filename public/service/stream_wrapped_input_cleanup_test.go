@@ -94,7 +94,7 @@ func testNativeInputCleanup(t *testing.T, inputConfig string, failOutput bool) {
 		close(source.release) // Fixture release; never credited as runtime cleanup.
 		synctest.Wait()
 		if !returned {
-			wantErr := error(context.Canceled)
+			wantErr := context.Canceled
 			if failOutput {
 				wantErr = startupErr
 			}
