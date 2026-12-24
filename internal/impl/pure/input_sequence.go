@@ -447,9 +447,8 @@ func (r *sequenceInput) getTarget() (input.Streamed, bool) {
 
 func (r *sequenceInput) createNextTarget() (input.Streamed, bool, error) {
 	var target input.Streamed
-	var err error
-
 	r.targetMut.Lock()
+	defer r.targetMut.Unlock()
 	r.target = nil
 	if len(r.remaining) > 0 {
 		next := r.remaining[0]
@@ -465,10 +464,7 @@ func (r *sequenceInput) createNextTarget() (input.Streamed, bool, error) {
 		r.log.Debugf("Initialized sequence input %v.", len(r.spent)-1)
 		r.target = target
 	}
-	final := len(r.remaining) == 0
-	r.targetMut.Unlock()
-
-	return target, final, err
+	return target, len(r.remaining) == 0, nil
 }
 
 func (r *sequenceInput) resetTargets() {
@@ -515,21 +511,29 @@ func (r *sequenceInput) loop() {
 	shutNowCtx, done := r.shutSig.HardStopCtx(context.Background())
 	defer done()
 
+	target, finalInSequence := r.getTarget()
+	waitForTarget := func() {
+		err := target.WaitForClose(shutNowCtx)
+		if err != nil && shutNowCtx.Err() != nil && errors.Is(err, shutNowCtx.Err()) {
+			// A hard stop interrupts the first wait, not the child's cleanup.
+			target.TriggerCloseNow()
+			err = target.WaitForClose(context.Background())
+		}
+		if err != nil {
+			r.closeErr = errors.Join(r.closeErr, err)
+		}
+	}
+
 	var shardJoinWG sync.WaitGroup
 	defer func() {
 		shardJoinWG.Wait()
-		if t, _ := r.getTarget(); t != nil {
-			t.TriggerStopConsuming()
-			_ = t.WaitForClose(shutNowCtx)
-			t.TriggerCloseNow()
-			// Hard stop cancels shutNowCtx; resource cleanup still needs a join.
-			r.closeErr = t.WaitForClose(context.Background())
+		if target != nil {
+			target.TriggerStopConsuming()
+			waitForTarget()
 		}
 		close(r.transactions)
 		r.shutSig.TriggerHasStopped()
 	}()
-
-	target, finalInSequence := r.getTarget()
 
 runLoop:
 	for {
@@ -574,7 +578,12 @@ runLoop:
 		select {
 		case tran, open = <-target.TransactionChan():
 			if !open {
+				// EOF can precede cleanup. Join this child before replacing it.
+				waitForTarget()
 				target = nil
+				if r.shutSig.IsSoftStopSignalled() {
+					return
+				}
 				continue runLoop
 			}
 		case <-r.shutSig.SoftStopChan():

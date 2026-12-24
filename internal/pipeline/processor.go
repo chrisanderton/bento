@@ -47,7 +47,7 @@ func (p *Processor) loop() {
 	defer cnDone()
 
 	defer func() {
-		p.closeErr = closeProcessors(p.msgProcessors)
+		p.closeErr = CloseProcessors(p.msgProcessors)
 
 		close(p.messagesOut)
 		p.shutSig.TriggerHasStopped()
@@ -166,17 +166,17 @@ func (p *Processor) TriggerCloseNow() {
 	p.shutSig.TriggerHardStop()
 	p.lifecycleOnce.Do(func() {
 		go func() {
-			p.closeErr = closeProcessors(p.msgProcessors)
+			p.closeErr = CloseProcessors(p.msgProcessors)
 			close(p.messagesOut)
 			p.shutSig.TriggerHasStopped()
 		}()
 	})
 }
 
-// closeProcessors joins resource cleanup independently of processing cancellation.
+// CloseProcessors joins resource cleanup independently of processing cancellation.
 // Callers can bound WaitForClose without abandoning cleanup. A completed error
 // must not prevent the remaining processors from closing.
-func closeProcessors(processors []processor.V1) error {
+func CloseProcessors(processors []processor.V1) error {
 	var errs []error
 	for _, c := range processors {
 		if err := c.Close(context.Background()); err != nil {

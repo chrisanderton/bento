@@ -1,7 +1,6 @@
 package constructor
 
 import (
-	"context"
 	"errors"
 	"strconv"
 
@@ -19,9 +18,7 @@ func New(conf pipeline.Config, mgr bundle.NewManagement) (processor.Pipeline, er
 		processors[j], err = pMgr.NewProcessor(procConf)
 		if err != nil {
 			// Reuse pre-start cleanup without executing any messages.
-			partial := pipeline.NewProcessor(processors[:j]...)
-			partial.TriggerCloseNow()
-			return nil, errors.Join(err, partial.WaitForClose(context.Background()))
+			return nil, errors.Join(err, pipeline.CloseProcessors(processors[:j]))
 		}
 	}
 	if conf.Threads == 1 {
