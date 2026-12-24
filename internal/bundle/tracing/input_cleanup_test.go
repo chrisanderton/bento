@@ -52,7 +52,7 @@ func TestInputWaitPreservesChildError(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				want := errors.New("child cleanup")
-				source := &failedCloseInput{Input: mock.Input{TChan: make(chan message.Transaction)}, err: want}
+				source := &failedCloseInput{TChan: make(chan message.Transaction), err: want}
 				wrapped := tc.wrap(source)
 				for range 2 {
 					if err := wrapped.WaitForClose(t.Context()); !errors.Is(err, want) {
@@ -72,7 +72,7 @@ func TestInputWaitCancelledThenFresh(t *testing.T) {
 				want := errors.New("child cleanup")
 				done := make(chan struct{})
 				source := &failedCloseInput{
-					Input: mock.Input{TChan: make(chan message.Transaction)},
+					TChan: make(chan message.Transaction),
 					done:  done, err: want,
 				}
 				wrapped := tc.wrap(source)
