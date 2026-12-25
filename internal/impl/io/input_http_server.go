@@ -816,7 +816,6 @@ func (h *httpServerInput) wsHandler(w http.ResponseWriter, r *http.Request) {
 		startedAt := time.Now()
 
 		part := msg.Get(0)
-		part.MetaSetMut("http_server_user_agent", r.UserAgent())
 		for k, v := range r.Header {
 			if len(v) > 0 {
 				if h.conf.PrefixMetadataKeys {
@@ -846,6 +845,7 @@ func (h *httpServerInput) wsHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			part.MetaSetMut(k, c.Value)
 		}
+		part.MetaSetMut("http_server_user_agent", r.UserAgent())
 		tracing.InitSpans(h.mgr.Tracer(), "input_http_server_websocket", msg)
 
 		store := transaction.NewResultStore()

@@ -945,6 +945,81 @@ http_server:
 	}
 }
 
+func TestHTTPServerWebsocketsPreservesBuiltInMetadata(t *testing.T) {
+	for _, prefixKeys := range []bool{false, true} {
+		name := "unprefixed"
+		if prefixKeys {
+			name = "prefixed"
+		}
+		t.Run(name, func(t *testing.T) {
+			tCtx, done := context.WithTimeout(context.Background(), time.Minute)
+			defer done()
+
+			t.Parallel()
+
+			reg := apiRegGorillaMutWrapper{mut: mux.NewRouter()}
+			mgr, err := manager.New(manager.ResourceConfig{}, manager.OptSetAPIReg(reg))
+			require.NoError(t, err)
+
+			conf := parseYAMLInputConf(t, `
+http_server:
+  ws_path: /testws/{http_server_user_agent}
+  prefix_metadata_keys: %v
+`, prefixKeys)
+
+			h, err := mgr.NewInput(conf)
+			require.NoError(t, err)
+			defer func() {
+				h.TriggerStopConsuming()
+				assert.NoError(t, h.WaitForClose(tCtx))
+			}()
+
+			server := httptest.NewServer(reg.mut)
+			defer server.Close()
+
+			purl, err := url.Parse(server.URL + "/testws/spoofed-path")
+			require.NoError(t, err)
+			purl.Scheme = "ws"
+			purl.RawQuery = url.Values{
+				"http_server_user_agent": []string{"spoofed-query"},
+				"custom_query":           []string{"kept-query"},
+			}.Encode()
+
+			headers := http.Header{}
+			headers.Set("User-Agent", "real-ws-agent/1.0")
+			headers.Set("Cookie", "http_server_user_agent=spoofed-cookie; custom_cookie=kept-cookie")
+
+			client, _, err := websocket.DefaultDialer.Dial(purl.String(), headers)
+			require.NoError(t, err)
+			defer client.Close()
+
+			require.NoError(t, client.WriteMessage(websocket.BinaryMessage, []byte("hello ws")))
+
+			var ts message.Transaction
+			select {
+			case ts = <-h.TransactionChan():
+			case <-time.After(5 * time.Second):
+				t.Fatal("Timed out waiting for websocket message")
+			}
+
+			part := ts.Payload.Get(0)
+			assert.Equal(t, []byte("hello ws"), part.AsBytes())
+			assert.Equal(t, "real-ws-agent/1.0", part.MetaGetStr("http_server_user_agent"))
+			if prefixKeys {
+				assert.Equal(t, "spoofed-query", part.MetaGetStr("query_http_server_user_agent"))
+				assert.Equal(t, "spoofed-path", part.MetaGetStr("path_http_server_user_agent"))
+				assert.Equal(t, "spoofed-cookie", part.MetaGetStr("cookie_http_server_user_agent"))
+				assert.Equal(t, "kept-query", part.MetaGetStr("query_custom_query"))
+				assert.Equal(t, "kept-cookie", part.MetaGetStr("cookie_custom_cookie"))
+			} else {
+				assert.Equal(t, "kept-query", part.MetaGetStr("custom_query"))
+				assert.Equal(t, "kept-cookie", part.MetaGetStr("custom_cookie"))
+			}
+			require.NoError(t, ts.Ack(tCtx, nil))
+		})
+	}
+}
+
 func TestHTTPServerWSRateLimit(t *testing.T) {
 	tCtx, done := context.WithTimeout(context.Background(), time.Minute)
 	defer done()
