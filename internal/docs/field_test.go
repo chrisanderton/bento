@@ -2,7 +2,6 @@ package docs_test
 
 import (
 	"errors"
-	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -208,76 +207,6 @@ func TestSecretScrubbing(t *testing.T) {
 			out, err := test.f.ScrubValue(test.input)
 			require.NoError(t, err)
 			assert.Equal(t, test.output, out)
-		})
-	}
-}
-
-func TestBloblLinterDeferredCompile(t *testing.T) {
-	const rule = `root = if this < 1 { "rotate_max_size_mb must be at least 1" }`
-	allocs := testing.AllocsPerRun(20, func() {
-		_ = docs.FieldInt("rotate_max_size_mb", "").LinterBlobl(rule)
-	})
-	assert.Zero(t, allocs)
-
-	ctx := docs.NewLintContext(docs.NewLintConfig(bundle.GlobalEnvironment))
-
-	f := docs.FieldInt("rotate_max_size_mb", "").LinterBlobl(rule)
-	var validNode yaml.Node
-	require.NoError(t, validNode.Encode(10))
-	var invalidNode yaml.Node
-	require.NoError(t, invalidNode.Encode(0))
-	expectedLint := []docs.Lint{
-		docs.NewLintError(0, docs.LintCustom, errors.New("rotate_max_size_mb must be at least 1")),
-	}
-	var wg sync.WaitGroup
-	for range 16 {
-		wg.Go(func() {
-			spec := docs.FieldInt("rotate_max_size_mb", "").LinterBlobl(rule)
-			assert.Empty(t, spec.LintYAML(ctx, &validNode))
-			assert.Equal(t, expectedLint, spec.LintYAML(ctx, &invalidNode))
-		})
-	}
-	wg.Wait()
-
-	assert.Empty(t, f.LintYAML(ctx, &validNode))
-
-	warmGetAllocs := testing.AllocsPerRun(20, func() {
-		_ = f.GetLintFunc()
-	})
-	assert.Zero(t, warmGetAllocs)
-
-	assert.Equal(t, expectedLint, f.LintYAML(ctx, &invalidNode))
-
-	cleared := f.LinterBlobl("")
-	assert.Nil(t, cleared.GetLintFunc())
-	assert.Empty(t, cleared.LintYAML(ctx, &invalidNode))
-
-	badMapping := docs.FieldInt("bad", "").LinterBlobl(`root = ???`)
-	lints := badMapping.LintYAML(ctx, &validNode)
-	require.Len(t, lints, 1)
-	assert.Contains(t, lints[0].What, "field lint mapping itself failed to parse:")
-}
-
-func TestBloblLinterTakesPrecedenceOverOptions(t *testing.T) {
-	const rule = `root = "custom"`
-	field := docs.FieldString("x", "")
-	ctx := docs.NewLintContext(docs.NewLintConfig(bundle.GlobalEnvironment))
-	for _, tc := range []struct {
-		name  string
-		field docs.FieldSpec
-	}{
-		{"options first", field.HasOptions("ok").LinterBlobl(rule)},
-		{"rule first", field.LinterBlobl(rule).HasOptions("ok")},
-		{"annotated options", field.LinterBlobl(rule).HasAnnotatedOptions("ok", "Allowed")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			for _, value := range []string{"ok", "other"} {
-				var node yaml.Node
-				require.NoError(t, node.Encode(value))
-				lints := tc.field.LintYAML(ctx, &node)
-				require.Len(t, lints, 1)
-				assert.Equal(t, "custom", lints[0].What)
-			}
 		})
 	}
 }

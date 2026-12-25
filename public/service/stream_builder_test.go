@@ -1679,3 +1679,10 @@ func TestStreamBuilder_LintWarningDeprecatedMultiComponents(t *testing.T) {
 	assert.Contains(t, buffer.String(), `level=WARN msg="(1,1) component deprecated is deprecated"`)
 	assert.Contains(t, buffer.String(), `level=WARN msg="(1,1) component also_deprecated is deprecated"`)
 }
+
+func BenchmarkNewStreamBuilder(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = service.NewStreamBuilder()
+	}
+}
