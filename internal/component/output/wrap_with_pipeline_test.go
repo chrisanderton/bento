@@ -87,14 +87,17 @@ func TestBasicWrapPipeline(t *testing.T) {
 		ts: make(chan message.Transaction),
 	}
 
-	_, err := output.WrapWithPipeline(mockOut, func() (processor.Pipeline, error) {
+	_, err := output.NewWithPipelines(func() (output.Streamed, error) {
+		t.Fatal("output opened after processor construction failed")
+		return nil, nil
+	}, func() (processor.Pipeline, error) {
 		return nil, errors.New("nope")
 	})
-	if err == nil {
-		t.Error("expected error from back constructor")
-	}
+	require.Error(t, err)
 
-	newOutput, err := output.WrapWithPipeline(mockOut, func() (processor.Pipeline, error) {
+	newOutput, err := output.NewWithPipelines(func() (output.Streamed, error) {
+		return mockOut, nil
+	}, func() (processor.Pipeline, error) {
 		return mockPi, nil
 	})
 	if err != nil {
@@ -145,8 +148,8 @@ select_parts:
 	conf := output.NewConfig()
 	conf.Processors = append(conf.Processors, firstProc)
 
-	newOutput, err := output.WrapWithPipelines(
-		mockOut,
+	newOutput, err := output.NewWithPipelines(
+		func() (output.Streamed, error) { return mockOut, nil },
 		func() (processor.Pipeline, error) {
 			proc, err := mock.NewManager().NewProcessor(firstProc)
 			if err != nil {

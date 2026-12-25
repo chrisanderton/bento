@@ -104,12 +104,9 @@ func StrictBundle(b *bundle.Environment) *bundle.Environment {
 			pcf = oprocessors.AppendFromConfig(conf, nm, pcf...)
 			conf.Processors = nil
 
-			o, err := b.OutputInit(conf, nm)
-			if err != nil {
-				return nil, err
-			}
-
-			return output.WrapWithPipelines(o, pcf...)
+			return output.NewWithPipelines(func() (output.Streamed, error) {
+				return b.OutputInit(conf, nm)
+			}, pcf...)
 
 		}, spec)
 	}
@@ -191,17 +188,9 @@ func RetryBundle(b *bundle.Environment) *bundle.Environment {
 				}
 			}
 
-			i, err := b.OutputInit(conf, nm)
-			if err != nil {
-				return nil, err
-			}
-
-			wi, err := output.WrapWithPipelines(i, pcf...)
-			if err != nil {
-				return nil, err
-			}
-
-			return wi, nil
+			return output.NewWithPipelines(func() (output.Streamed, error) {
+				return b.OutputInit(conf, nm)
+			}, pcf...)
 		}, spec)
 	}
 

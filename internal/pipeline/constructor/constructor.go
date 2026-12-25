@@ -1,6 +1,7 @@
 package constructor
 
 import (
+	"errors"
 	"strconv"
 
 	"github.com/warpstreamlabs/bento/internal/bundle"
@@ -16,7 +17,8 @@ func New(conf pipeline.Config, mgr bundle.NewManagement) (processor.Pipeline, er
 		pMgr := mgr.IntoPath("processors", strconv.Itoa(j))
 		processors[j], err = pMgr.NewProcessor(procConf)
 		if err != nil {
-			return nil, err
+			// Reuse pre-start cleanup without executing any messages.
+			return nil, errors.Join(err, pipeline.CloseProcessors(processors[:j]))
 		}
 	}
 	if conf.Threads == 1 {
