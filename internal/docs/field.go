@@ -4,8 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
-	"sync/atomic"
 
 	"github.com/warpstreamlabs/bento/internal/value"
 	"github.com/warpstreamlabs/bento/public/bloblang"
@@ -140,9 +138,6 @@ type FieldSpec struct {
 
 	omitWhenFn   func(field, parent any) (why string, shouldOmit bool)
 	customLintFn LintFunc
-	// Options can replace the serialized Linter, but an explicit rule still
-	// takes precedence when linting this field in the defining binary.
-	customLintBlobl string
 }
 
 // IsInterpolated indicates that the field supports interpolation functions.
@@ -306,7 +301,6 @@ func (f FieldSpec) OmitWhen(fn func(field, parent any) (why string, shouldOmit b
 // schema.
 func (f FieldSpec) LinterFunc(fn LintFunc) FieldSpec {
 	f.Linter = ""
-	f.customLintBlobl = ""
 	f.customLintFn = fn
 	return f
 }
@@ -332,53 +326,6 @@ func lintsFromAny(line int, v any) (lints []Lint) {
 	return
 }
 
-// Limit the number of compiled mappings retained for the life of the process.
-// Once full, the cache still serves hits and new rules compile on demand.
-const maxCachedBloblLinters = 512
-
-var (
-	compiledBloblLinters      sync.Map
-	compiledBloblLintersCount atomic.Int32
-)
-
-func compileBloblLinter(blobl string) LintFunc {
-	if cached, ok := compiledBloblLinters.Load(blobl); ok {
-		return cached.(LintFunc)
-	}
-
-	env := bloblang.GlobalEnvironment().OnlyPure()
-
-	m, err := env.Parse(blobl)
-	if err != nil {
-		return func(ctx LintContext, line, col int, value any) (lints []Lint) {
-			return []Lint{NewLintError(line, LintCustom, fmt.Errorf("field lint mapping itself failed to parse: %w", err))}
-		}
-	}
-
-	var fn LintFunc = func(ctx LintContext, line, col int, value any) (lints []Lint) {
-		var res any
-		err := m.Overlay(value, &res)
-		if err != nil {
-			if errors.Is(err, bloblang.ErrRootDeleted) {
-				return
-			}
-			return []Lint{NewLintError(line, LintCustom, err)}
-		}
-		lints = append(lints, lintsFromAny(line, res)...)
-		return
-	}
-
-	if compiledBloblLintersCount.Add(1) <= maxCachedBloblLinters {
-		if actual, loaded := compiledBloblLinters.LoadOrStore(blobl, fn); loaded {
-			compiledBloblLintersCount.Add(-1)
-			return actual.(LintFunc)
-		}
-	} else {
-		compiledBloblLintersCount.Add(-1)
-	}
-	return fn
-}
-
 // LinterBlobl adds a linting function to a field. When linting is performed on
 // a config the provided bloblang mapping will be called with a boxed variant of
 // the field value, allowing it to perform linting on that value, where an array
@@ -394,9 +341,35 @@ func compileBloblLinter(blobl string) LintFunc {
 // binary that defines it as the function cannot be serialized into a portable
 // schema.
 func (f FieldSpec) LinterBlobl(blobl string) FieldSpec {
+	if blobl == "" {
+		f.Linter = blobl
+		f.customLintFn = nil
+		return f
+	}
+
+	env := bloblang.NewEnvironment().OnlyPure()
+
+	m, err := env.Parse(blobl)
+	if err != nil {
+		f.customLintFn = func(ctx LintContext, line, col int, value any) (lints []Lint) {
+			return []Lint{NewLintError(line, LintCustom, fmt.Errorf("field lint mapping itself failed to parse: %w", err))}
+		}
+		return f
+	}
+
 	f.Linter = blobl
-	f.customLintBlobl = blobl
-	f.customLintFn = nil
+	f.customLintFn = func(ctx LintContext, line, col int, value any) (lints []Lint) {
+		var res any
+		err := m.Overlay(value, &res)
+		if err != nil {
+			if errors.Is(err, bloblang.ErrRootDeleted) {
+				return
+			}
+			return []Lint{NewLintError(line, LintCustom, err)}
+		}
+		lints = append(lints, lintsFromAny(line, res)...)
+		return
+	}
 	return f
 }
 
@@ -460,10 +433,8 @@ func (f FieldSpec) ScrubValue(v any) (any, error) {
 
 func (f FieldSpec) GetLintFunc() LintFunc {
 	fn := f.customLintFn
-	if f.customLintBlobl != "" {
-		fn = compileBloblLinter(f.customLintBlobl)
-	} else if fn == nil && f.Linter != "" {
-		fn = compileBloblLinter(f.Linter)
+	if fn == nil && f.Linter != "" {
+		fn = f.LinterBlobl(f.Linter).customLintFn
 	}
 	if f.Interpolated {
 		if fn != nil {
