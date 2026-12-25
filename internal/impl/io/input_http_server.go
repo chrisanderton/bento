@@ -454,6 +454,72 @@ func newHTTPServerInput(conf hsiConfig, mgr bundle.NewManagement) (input.Streame
 
 //------------------------------------------------------------------------------
 
+func setHTTPServerRequestMetadata(p *message.Part, r *http.Request, prefixKeys bool) {
+	for k, v := range r.Header {
+		if len(v) > 0 {
+			if prefixKeys {
+				k = "header_" + k
+			}
+			p.MetaSetMut(k, v[0])
+		}
+	}
+	for k, v := range r.URL.Query() {
+		if len(v) > 0 {
+			if prefixKeys {
+				k = "query_" + k
+			}
+			p.MetaSetMut(k, v[0])
+		}
+	}
+	for k, v := range mux.Vars(r) {
+		if prefixKeys {
+			k = "path_" + k
+		}
+		p.MetaSetMut(k, v)
+	}
+	for _, c := range r.Cookies() {
+		k := c.Name
+		if prefixKeys {
+			k = "cookie_" + k
+		}
+		p.MetaSetMut(k, c.Value)
+	}
+
+	p.MetaSetMut("http_server_user_agent", r.UserAgent())
+	p.MetaSetMut("http_server_request_path", r.URL.Path)
+	p.MetaSetMut("http_server_verb", r.Method)
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && host != "" {
+		p.MetaSetMut("http_server_remote_ip", host)
+	} else {
+		p.MetaDelete("http_server_remote_ip")
+	}
+
+	if r.TLS != nil {
+		var tlsVersion string
+		switch r.TLS.Version {
+		case tls.VersionTLS10:
+			tlsVersion = "TLSv1.0"
+		case tls.VersionTLS11:
+			tlsVersion = "TLSv1.1"
+		case tls.VersionTLS12:
+			tlsVersion = "TLSv1.2"
+		case tls.VersionTLS13:
+			tlsVersion = "TLSv1.3"
+		}
+		p.MetaSetMut("http_server_tls_version", tlsVersion)
+		if len(r.TLS.VerifiedChains) > 0 && len(r.TLS.VerifiedChains[0]) > 0 {
+			p.MetaSetMut("http_server_tls_subject", r.TLS.VerifiedChains[0][0].Subject.String())
+		} else {
+			p.MetaDelete("http_server_tls_subject")
+		}
+		p.MetaSetMut("http_server_tls_cipher_suite", tls.CipherSuiteName(r.TLS.CipherSuite))
+	} else {
+		p.MetaDelete("http_server_tls_version")
+		p.MetaDelete("http_server_tls_subject")
+		p.MetaDelete("http_server_tls_cipher_suite")
+	}
+}
+
 func (h *httpServerInput) extractMessageFromRequest(r *http.Request) (message.Batch, error) {
 	msg := message.QuickBatch(nil)
 
@@ -492,60 +558,7 @@ func (h *httpServerInput) extractMessageFromRequest(r *http.Request) (message.Ba
 	}
 
 	_ = msg.Iter(func(i int, p *message.Part) error {
-		for k, v := range r.Header {
-			if len(v) > 0 {
-				if h.conf.PrefixMetadataKeys {
-					k = "header_" + k
-				}
-				p.MetaSetMut(k, v[0])
-			}
-		}
-		for k, v := range r.URL.Query() {
-			if len(v) > 0 {
-				if h.conf.PrefixMetadataKeys {
-					k = "query_" + k
-				}
-				p.MetaSetMut(k, v[0])
-			}
-		}
-		for k, v := range mux.Vars(r) {
-			if h.conf.PrefixMetadataKeys {
-				k = "path_" + k
-			}
-			p.MetaSetMut(k, v)
-		}
-		for _, c := range r.Cookies() {
-			k := c.Name
-			if h.conf.PrefixMetadataKeys {
-				k = "cookie_" + k
-			}
-			p.MetaSetMut(k, c.Value)
-		}
-		p.MetaSetMut("http_server_user_agent", r.UserAgent())
-		p.MetaSetMut("http_server_request_path", r.URL.Path)
-		p.MetaSetMut("http_server_verb", r.Method)
-		if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-			p.MetaSetMut("http_server_remote_ip", host)
-		}
-
-		if r.TLS != nil {
-			var tlsVersion string
-			switch r.TLS.Version {
-			case tls.VersionTLS10:
-				tlsVersion = "TLSv1.0"
-			case tls.VersionTLS11:
-				tlsVersion = "TLSv1.1"
-			case tls.VersionTLS12:
-				tlsVersion = "TLSv1.2"
-			case tls.VersionTLS13:
-				tlsVersion = "TLSv1.3"
-			}
-			p.MetaSetMut("http_server_tls_version", tlsVersion)
-			if len(r.TLS.VerifiedChains) > 0 && len(r.TLS.VerifiedChains[0]) > 0 {
-				p.MetaSetMut("http_server_tls_subject", r.TLS.VerifiedChains[0][0].Subject.String())
-			}
-			p.MetaSetMut("http_server_tls_cipher_suite", tls.CipherSuiteName(r.TLS.CipherSuite))
-		}
+		setHTTPServerRequestMetadata(p, r, h.conf.PrefixMetadataKeys)
 		return nil
 	})
 
@@ -816,36 +829,7 @@ func (h *httpServerInput) wsHandler(w http.ResponseWriter, r *http.Request) {
 		startedAt := time.Now()
 
 		part := msg.Get(0)
-		for k, v := range r.Header {
-			if len(v) > 0 {
-				if h.conf.PrefixMetadataKeys {
-					k = "header_" + k
-				}
-				part.MetaSetMut(k, v[0])
-			}
-		}
-		for k, v := range r.URL.Query() {
-			if len(v) > 0 {
-				if h.conf.PrefixMetadataKeys {
-					k = "query_" + k
-				}
-				part.MetaSetMut(k, v[0])
-			}
-		}
-		for k, v := range mux.Vars(r) {
-			if h.conf.PrefixMetadataKeys {
-				k = "path_" + k
-			}
-			part.MetaSetMut(k, v)
-		}
-		for _, c := range r.Cookies() {
-			k := c.Name
-			if h.conf.PrefixMetadataKeys {
-				k = "cookie_" + k
-			}
-			part.MetaSetMut(k, c.Value)
-		}
-		part.MetaSetMut("http_server_user_agent", r.UserAgent())
+		setHTTPServerRequestMetadata(part, r, h.conf.PrefixMetadataKeys)
 		tracing.InitSpans(h.mgr.Tracer(), "input_http_server_websocket", msg)
 
 		store := transaction.NewResultStore()
