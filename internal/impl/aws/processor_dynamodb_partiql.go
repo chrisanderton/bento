@@ -8,10 +8,20 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
+	"github.com/warpstreamlabs/bento/internal/docs"
 	"github.com/warpstreamlabs/bento/internal/impl/aws/config"
 	"github.com/warpstreamlabs/bento/public/bloblang"
 	"github.com/warpstreamlabs/bento/public/service"
 )
+
+func lintPartiQLQuery(ctx docs.LintContext, line, col int, value any) []docs.Lint {
+	fields, _ := value.(map[string]any)
+	dynamic, _ := fields["unsafe_dynamic_query"].(bool)
+	if !dynamic {
+		return nil
+	}
+	return docs.LintBloblangField(ctx, line, col, fields["query"])
+}
 
 func init() {
 	conf := service.NewConfigSpec().
@@ -19,6 +29,7 @@ func init() {
 		Description("Both writes or reads are supported, when the query is a read the contents of the message will be replaced with the result. This processor is more efficient when messages are pre-batched as the whole batch will be executed in a single call.").
 		Categories("Integration").
 		Stable().
+		Field(service.NewInternalField(docs.FieldComponent().LinterFunc(lintPartiQLQuery))).
 		Field(service.NewStringField("query").Description("A PartiQL query to execute for each message.")).
 		Field(service.NewBoolField("unsafe_dynamic_query").Description("Whether to enable dynamic queries that support interpolation functions.").Advanced().Default(false)).
 		Field(service.NewBloblangField("args_mapping").
@@ -47,11 +58,6 @@ pipeline:
 	err := service.RegisterBatchProcessor(
 		"aws_dynamodb_partiql", conf,
 		func(conf *service.ParsedConfig, mgr *service.Resources) (service.BatchProcessor, error) {
-			sess, err := GetSession(context.TODO(), conf)
-			if err != nil {
-				return nil, err
-			}
-			client := dynamodb.NewFromConfig(sess)
 			query, err := conf.FieldString("query")
 			if err != nil {
 				return nil, err
@@ -67,10 +73,15 @@ pipeline:
 			var dynQuery *service.InterpolatedString
 			if allowDynQuery {
 				mgr.Logger().Warn("using unsafe_dynamic_query leaves you vulnerable to SQL injection attacks")
-				if dynQuery, err = service.NewInterpolatedString(query); err != nil {
-					return nil, fmt.Errorf("failed to parse query: %v", err)
+				if dynQuery, err = conf.FieldInterpolatedString("query"); err != nil {
+					return nil, fmt.Errorf("failed to parse query: %w", err)
 				}
 			}
+			sess, err := GetSession(context.TODO(), conf)
+			if err != nil {
+				return nil, err
+			}
+			client := dynamodb.NewFromConfig(sess)
 			return newDynamoDBPartiQL(mgr.Logger(), client, query, dynQuery, args), nil
 		})
 	if err != nil {

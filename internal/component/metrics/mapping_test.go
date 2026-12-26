@@ -7,6 +7,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/warpstreamlabs/bento/internal/bloblang"
+	"github.com/warpstreamlabs/bento/internal/bloblang/query"
 	"github.com/warpstreamlabs/bento/internal/log"
 )
 
@@ -164,4 +166,29 @@ meta from_c = $c | "nope"
 	assert.Equal(t, "hello world", out)
 	assert.Equal(t, []string{"from_a", "from_b", "from_c"}, labels)
 	assert.Equal(t, []string{"a value", "b value", "c value"}, values)
+}
+
+func TestNewMappingWithEnvironment(t *testing.T) {
+	pureEnv := bloblang.GlobalEnvironment().OnlyPure().WithDisabledImports()
+	require.NoError(t, pureEnv.RegisterFunction(
+		query.NewFunctionSpec(query.FunctionCategoryGeneral, "custom_metric_prefix", ""),
+		func(_ *query.ParsedParams) (query.Function, error) {
+			return query.ClosureFunction("custom_metric_prefix", func(_ query.FunctionContext) (any, error) {
+				return "svc_", nil
+			}, nil), nil
+		},
+	))
+
+	_, err := NewMappingWithEnvironment(`root = env("HOME")`, log.Noop(), pureEnv)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "unrecognised function")
+
+	_, err = NewMappingWithEnvironment("import \"example.blobl\"\nroot = this", log.Noop(), pureEnv)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "imports are disabled")
+
+	m, err := NewMappingWithEnvironment(`root = custom_metric_prefix() + this.replace_all("foo", "bar")`, log.Noop(), pureEnv)
+	require.NoError(t, err)
+	out, _, _ := m.mapPath("foo_total", nil, nil)
+	assert.Equal(t, "svc_bar_total", out)
 }
