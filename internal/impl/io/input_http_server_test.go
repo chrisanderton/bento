@@ -3,6 +3,12 @@ package io_test
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"fmt"
 	"io"
@@ -942,6 +948,256 @@ http_server:
 	h.TriggerStopConsuming()
 	if err := h.WaitForClose(tCtx); err != nil {
 		t.Error(err)
+	}
+}
+
+func newTestMTLSConfig(t *testing.T) (serverTLS *tls.Config, clientTLS *tls.Config, expectedSubject string) {
+	t.Helper()
+
+	newSignedCert := func(cn string, isCA bool, parent *x509.Certificate, parentKey *ecdsa.PrivateKey, eku x509.ExtKeyUsage) (*x509.Certificate, *ecdsa.PrivateKey, tls.Certificate) {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+
+		tmpl := &x509.Certificate{
+			Subject:               pkix.Name{CommonName: cn},
+			NotBefore:             time.Now().Add(-time.Hour),
+			NotAfter:              time.Now().Add(time.Hour),
+			KeyUsage:              x509.KeyUsageDigitalSignature,
+			BasicConstraintsValid: true,
+			IsCA:                  isCA,
+		}
+		if isCA {
+			tmpl.KeyUsage |= x509.KeyUsageCertSign
+		} else {
+			tmpl.ExtKeyUsage = []x509.ExtKeyUsage{eku}
+			tmpl.IPAddresses = []net.IP{net.ParseIP("127.0.0.1")}
+			tmpl.DNSNames = []string{"localhost"}
+		}
+		if parent == nil {
+			parent = tmpl
+			parentKey = key
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, &key.PublicKey, parentKey)
+		require.NoError(t, err)
+
+		leaf, err := x509.ParseCertificate(der)
+		require.NoError(t, err)
+
+		return leaf, key, tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
+	}
+
+	caCert, caKey, _ := newSignedCert("bento-test-ca", true, nil, nil, 0)
+	_, _, srvCert := newSignedCert("127.0.0.1", false, caCert, caKey, x509.ExtKeyUsageServerAuth)
+	cliLeaf, _, cliCert := newSignedCert("verified-ws-client", false, caCert, caKey, x509.ExtKeyUsageClientAuth)
+
+	pool := x509.NewCertPool()
+	pool.AddCert(caCert)
+
+	serverTLS = &tls.Config{
+		Certificates: []tls.Certificate{srvCert},
+		ClientCAs:    pool,
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		MinVersion:   tls.VersionTLS13,
+	}
+	clientTLS = &tls.Config{
+		Certificates: []tls.Certificate{cliCert},
+		RootCAs:      pool,
+		MinVersion:   tls.VersionTLS13,
+	}
+	return serverTLS, clientTLS, cliLeaf.Subject.String()
+}
+
+func TestHTTPServerWebsocketsPreservesBuiltInMetadata(t *testing.T) {
+	query := url.Values{
+		"http_server_user_agent":       []string{"spoofed-query-ua"},
+		"http_server_request_path":     []string{"/spoofed-query-path"},
+		"http_server_verb":             []string{"SPOOFED"},
+		"http_server_remote_ip":        []string{"203.0.113.9"},
+		"http_server_tls_version":      []string{"TLSv0.9-spoofed"},
+		"http_server_tls_subject":      []string{"CN=spoofed-query"},
+		"http_server_tls_cipher_suite": []string{"TLS_SPOOFED_CIPHER"},
+		"custom_query":                 []string{"kept-query"},
+	}.Encode()
+	headers := http.Header{}
+	headers.Set("User-Agent", "real-ws-agent/1.0")
+	headers.Set("Cookie", "http_server_user_agent=spoofed-cookie-ua; http_server_remote_ip=198.51.100.8; http_server_tls_subject=CN=spoofed-cookie; custom_cookie=kept-cookie")
+
+	for _, tc := range []struct {
+		name       string
+		prefixKeys bool
+		useTLS     bool
+		clientCert bool
+	}{
+		{name: "unprefixed"},
+		{name: "prefixed", prefixKeys: true},
+		{name: "tls_without_client_cert", useTLS: true},
+		{name: "tls_with_verified_client_cert", useTLS: true, clientCert: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+
+			reg := apiRegGorillaMutWrapper{mut: mux.NewRouter()}
+			mgr, err := manager.New(manager.ResourceConfig{}, manager.OptSetAPIReg(reg))
+			require.NoError(t, err)
+			conf := parseYAMLInputConf(t, `
+http_server:
+  ws_path: /testws/{http_server_user_agent}
+  prefix_metadata_keys: %v
+`, tc.prefixKeys)
+			h, err := mgr.NewInput(conf)
+			require.NoError(t, err)
+			defer func() {
+				h.TriggerStopConsuming()
+				assert.NoError(t, h.WaitForClose(ctx))
+			}()
+
+			server := httptest.NewUnstartedServer(reg.mut)
+			var dialer websocket.Dialer
+			var subject string
+			switch {
+			case tc.clientCert:
+				server.TLS, dialer.TLSClientConfig, subject = newTestMTLSConfig(t)
+				server.StartTLS()
+			case tc.useTLS:
+				server.TLS = &tls.Config{MinVersion: tls.VersionTLS13}
+				server.StartTLS()
+				dialer.TLSClientConfig = server.Client().Transport.(*http.Transport).TLSClientConfig
+			default:
+				server.Start()
+			}
+			defer server.Close()
+
+			const path = "/testws/spoofed-path"
+			u, err := url.Parse(server.URL)
+			require.NoError(t, err)
+			u.Scheme = "ws"
+			if tc.useTLS {
+				u.Scheme = "wss"
+			}
+			u.Path, u.RawQuery = path, query
+			client, _, err := dialer.DialContext(ctx, u.String(), headers.Clone())
+			require.NoError(t, err)
+			defer client.Close()
+			require.NoError(t, client.WriteMessage(websocket.BinaryMessage, []byte("hello ws")))
+
+			var ts message.Transaction
+			select {
+			case ts = <-h.TransactionChan():
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			part := ts.Payload.Get(0)
+			assert.Equal(t, []byte("hello ws"), part.AsBytes())
+			assert.Equal(t, "real-ws-agent/1.0", part.MetaGetStr("http_server_user_agent"))
+			assert.Equal(t, path, part.MetaGetStr("http_server_request_path"))
+			assert.Equal(t, http.MethodGet, part.MetaGetStr("http_server_verb"))
+			assert.Equal(t, "127.0.0.1", part.MetaGetStr("http_server_remote_ip"))
+			if tc.prefixKeys {
+				assert.Equal(t, "spoofed-query-ua", part.MetaGetStr("query_http_server_user_agent"))
+				assert.Equal(t, "spoofed-path", part.MetaGetStr("path_http_server_user_agent"))
+				assert.Equal(t, "spoofed-cookie-ua", part.MetaGetStr("cookie_http_server_user_agent"))
+				assert.Equal(t, "kept-query", part.MetaGetStr("query_custom_query"))
+				assert.Equal(t, "kept-cookie", part.MetaGetStr("cookie_custom_cookie"))
+			} else {
+				assert.Equal(t, "kept-query", part.MetaGetStr("custom_query"))
+				assert.Equal(t, "kept-cookie", part.MetaGetStr("custom_cookie"))
+			}
+
+			if tc.useTLS {
+				state := client.UnderlyingConn().(*tls.Conn).ConnectionState()
+				assert.Equal(t, tls.CipherSuiteName(state.CipherSuite), part.MetaGetStr("http_server_tls_cipher_suite"))
+				assert.Equal(t, "TLSv1.3", part.MetaGetStr("http_server_tls_version"))
+			} else {
+				for _, key := range []string{"http_server_tls_version", "http_server_tls_cipher_suite"} {
+					_, exists := part.MetaGetMut(key)
+					assert.False(t, exists, "unexpected %s on a plain connection", key)
+				}
+			}
+			if tc.clientCert {
+				assert.Equal(t, subject, part.MetaGetStr("http_server_tls_subject"))
+			} else {
+				_, exists := part.MetaGetMut("http_server_tls_subject")
+				assert.False(t, exists, "unexpected subject without a verified client certificate")
+			}
+			require.NoError(t, ts.Ack(ctx, nil))
+		})
+	}
+}
+
+func TestHTTPServerHTTPPreservesAndClearsBuiltInMetadata(t *testing.T) {
+	t.Parallel()
+	tCtx, done := context.WithTimeout(t.Context(), time.Minute)
+	defer done()
+
+	reg := apiRegGorillaMutWrapper{mut: mux.NewRouter()}
+	mgr, err := manager.New(manager.ResourceConfig{}, manager.OptSetAPIReg(reg))
+	require.NoError(t, err)
+
+	conf := parseYAMLInputConf(t, `
+http_server:
+  path: /testpost/{http_server_remote_ip}
+  prefix_metadata_keys: false
+`)
+	h, err := mgr.NewInput(conf)
+	require.NoError(t, err)
+	defer func() {
+		h.TriggerStopConsuming()
+		assert.NoError(t, h.WaitForClose(tCtx))
+	}()
+
+	// Exercise an in-process httptest.ResponseRecorder request with unparseable RemoteAddr
+	// and non-TLS connection to verify absent built-in IP and TLS metadata keys are cleared.
+	reqURL := "/testpost/198.51.100.1?" + url.Values{
+		"http_server_user_agent":       []string{"spoofed-ua"},
+		"http_server_request_path":     []string{"/spoofed"},
+		"http_server_verb":             []string{"GET"},
+		"http_server_remote_ip":        []string{"203.0.113.5"},
+		"http_server_tls_version":      []string{"TLSv1.3"},
+		"http_server_tls_subject":      []string{"CN=spoofed"},
+		"http_server_tls_cipher_suite": []string{"TLS_AES_128_GCM_SHA256"},
+		"custom_query":                 []string{"kept"},
+	}.Encode()
+	req := httptest.NewRequest(http.MethodPost, reqURL, bytes.NewBufferString("hello http"))
+	req.RemoteAddr = "invalid-remote-addr-without-port"
+	req.Header.Set("User-Agent", "real-http-agent/1.0")
+	req.Header.Set("Cookie", "http_server_remote_ip=192.0.2.9; http_server_tls_subject=CN=cookie")
+
+	rec := httptest.NewRecorder()
+	doneReq := make(chan struct{})
+	go func() {
+		defer close(doneReq)
+		reg.mut.ServeHTTP(rec, req)
+	}()
+
+	var ts message.Transaction
+	select {
+	case ts = <-h.TransactionChan():
+	case <-tCtx.Done():
+		t.Fatal(tCtx.Err())
+	}
+
+	part := ts.Payload.Get(0)
+	assert.Equal(t, "real-http-agent/1.0", part.MetaGetStr("http_server_user_agent"))
+	assert.Equal(t, "/testpost/198.51.100.1", part.MetaGetStr("http_server_request_path"))
+	assert.Equal(t, http.MethodPost, part.MetaGetStr("http_server_verb"))
+	assert.Equal(t, "kept", part.MetaGetStr("custom_query"))
+	for _, clearedKey := range []string{
+		"http_server_remote_ip",
+		"http_server_tls_version",
+		"http_server_tls_subject",
+		"http_server_tls_cipher_suite",
+	} {
+		_, exists := part.MetaGetMut(clearedKey)
+		assert.False(t, exists, "expected %s to be deleted when absent on request", clearedKey)
+	}
+	require.NoError(t, ts.Ack(tCtx, nil))
+	select {
+	case <-doneReq:
+		assert.Equal(t, http.StatusOK, rec.Code)
+	case <-tCtx.Done():
+		t.Fatal(tCtx.Err())
 	}
 }
 
