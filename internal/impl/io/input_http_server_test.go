@@ -10,7 +10,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
-	"math/big"
 	"fmt"
 	"io"
 	"mime"
@@ -959,11 +958,7 @@ func newTestMTLSConfig(t *testing.T) (serverTLS *tls.Config, clientTLS *tls.Conf
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		require.NoError(t, err)
 
-		serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
-		require.NoError(t, err)
-
 		tmpl := &x509.Certificate{
-			SerialNumber:          serial,
 			Subject:               pkix.Name{CommonName: cn},
 			NotBefore:             time.Now().Add(-time.Hour),
 			NotAfter:              time.Now().Add(time.Hour),
@@ -1013,85 +1008,93 @@ func newTestMTLSConfig(t *testing.T) (serverTLS *tls.Config, clientTLS *tls.Conf
 }
 
 func TestHTTPServerWebsocketsPreservesBuiltInMetadata(t *testing.T) {
-	spoofQuery := func() string {
-		return url.Values{
-			"http_server_user_agent":       []string{"spoofed-query-ua"},
-			"http_server_request_path":     []string{"/spoofed-query-path"},
-			"http_server_verb":             []string{"SPOOFED"},
-			"http_server_remote_ip":        []string{"203.0.113.9"},
-			"http_server_tls_version":      []string{"TLSv0.9-spoofed"},
-			"http_server_tls_subject":      []string{"CN=spoofed-query"},
-			"http_server_tls_cipher_suite": []string{"TLS_SPOOFED_CIPHER"},
-			"custom_query":                 []string{"kept-query"},
-		}.Encode()
-	}
-	spoofHeaders := func() http.Header {
-		h := http.Header{}
-		h.Set("User-Agent", "real-ws-agent/1.0")
-		h.Set("Cookie", "http_server_user_agent=spoofed-cookie-ua; http_server_remote_ip=198.51.100.8; http_server_tls_subject=CN=spoofed-cookie; custom_cookie=kept-cookie")
-		return h
-	}
+	query := url.Values{
+		"http_server_user_agent":       []string{"spoofed-query-ua"},
+		"http_server_request_path":     []string{"/spoofed-query-path"},
+		"http_server_verb":             []string{"SPOOFED"},
+		"http_server_remote_ip":        []string{"203.0.113.9"},
+		"http_server_tls_version":      []string{"TLSv0.9-spoofed"},
+		"http_server_tls_subject":      []string{"CN=spoofed-query"},
+		"http_server_tls_cipher_suite": []string{"TLS_SPOOFED_CIPHER"},
+		"custom_query":                 []string{"kept-query"},
+	}.Encode()
+	headers := http.Header{}
+	headers.Set("User-Agent", "real-ws-agent/1.0")
+	headers.Set("Cookie", "http_server_user_agent=spoofed-cookie-ua; http_server_remote_ip=198.51.100.8; http_server_tls_subject=CN=spoofed-cookie; custom_cookie=kept-cookie")
 
-	for _, prefixKeys := range []bool{false, true} {
-		name := "unprefixed"
-		if prefixKeys {
-			name = "prefixed"
-		}
-		t.Run(name, func(t *testing.T) {
-			tCtx, done := context.WithTimeout(context.Background(), time.Minute)
-			defer done()
-
+	for _, tc := range []struct {
+		name       string
+		prefixKeys bool
+		useTLS     bool
+		clientCert bool
+	}{
+		{name: "unprefixed"},
+		{name: "prefixed", prefixKeys: true},
+		{name: "tls_without_client_cert", useTLS: true},
+		{name: "tls_with_verified_client_cert", useTLS: true, clientCert: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
 
 			reg := apiRegGorillaMutWrapper{mut: mux.NewRouter()}
 			mgr, err := manager.New(manager.ResourceConfig{}, manager.OptSetAPIReg(reg))
 			require.NoError(t, err)
-
 			conf := parseYAMLInputConf(t, `
 http_server:
   ws_path: /testws/{http_server_user_agent}
   prefix_metadata_keys: %v
-`, prefixKeys)
-
+`, tc.prefixKeys)
 			h, err := mgr.NewInput(conf)
 			require.NoError(t, err)
 			defer func() {
 				h.TriggerStopConsuming()
-				assert.NoError(t, h.WaitForClose(tCtx))
+				assert.NoError(t, h.WaitForClose(ctx))
 			}()
 
-			server := httptest.NewServer(reg.mut)
+			server := httptest.NewUnstartedServer(reg.mut)
+			var dialer websocket.Dialer
+			var subject string
+			switch {
+			case tc.clientCert:
+				server.TLS, dialer.TLSClientConfig, subject = newTestMTLSConfig(t)
+				server.StartTLS()
+			case tc.useTLS:
+				server.TLS = &tls.Config{MinVersion: tls.VersionTLS13}
+				server.StartTLS()
+				dialer.TLSClientConfig = server.Client().Transport.(*http.Transport).TLSClientConfig
+			default:
+				server.Start()
+			}
 			defer server.Close()
 
-			purl, err := url.Parse(server.URL + "/testws/spoofed-path")
+			const path = "/testws/spoofed-path"
+			u, err := url.Parse(server.URL)
 			require.NoError(t, err)
-			purl.Scheme = "ws"
-			purl.RawQuery = spoofQuery()
-
-			client, _, err := websocket.DefaultDialer.Dial(purl.String(), spoofHeaders())
+			u.Scheme = "ws"
+			if tc.useTLS {
+				u.Scheme = "wss"
+			}
+			u.Path, u.RawQuery = path, query
+			client, _, err := dialer.DialContext(ctx, u.String(), headers.Clone())
 			require.NoError(t, err)
 			defer client.Close()
-
 			require.NoError(t, client.WriteMessage(websocket.BinaryMessage, []byte("hello ws")))
 
 			var ts message.Transaction
 			select {
 			case ts = <-h.TransactionChan():
-			case <-time.After(5 * time.Second):
-				t.Fatal("Timed out waiting for websocket message")
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
 			}
-
 			part := ts.Payload.Get(0)
 			assert.Equal(t, []byte("hello ws"), part.AsBytes())
 			assert.Equal(t, "real-ws-agent/1.0", part.MetaGetStr("http_server_user_agent"))
-			assert.Equal(t, "/testws/spoofed-path", part.MetaGetStr("http_server_request_path"))
+			assert.Equal(t, path, part.MetaGetStr("http_server_request_path"))
 			assert.Equal(t, http.MethodGet, part.MetaGetStr("http_server_verb"))
 			assert.Equal(t, "127.0.0.1", part.MetaGetStr("http_server_remote_ip"))
-			for _, tlsKey := range []string{"http_server_tls_version", "http_server_tls_subject", "http_server_tls_cipher_suite"} {
-				_, exists := part.MetaGetMut(tlsKey)
-				assert.False(t, exists, "plain websocket request must not carry %s", tlsKey)
-			}
-			if prefixKeys {
+			if tc.prefixKeys {
 				assert.Equal(t, "spoofed-query-ua", part.MetaGetStr("query_http_server_user_agent"))
 				assert.Equal(t, "spoofed-path", part.MetaGetStr("path_http_server_user_agent"))
 				assert.Equal(t, "spoofed-cookie-ua", part.MetaGetStr("cookie_http_server_user_agent"))
@@ -1101,128 +1104,32 @@ http_server:
 				assert.Equal(t, "kept-query", part.MetaGetStr("custom_query"))
 				assert.Equal(t, "kept-cookie", part.MetaGetStr("custom_cookie"))
 			}
-			require.NoError(t, ts.Ack(tCtx, nil))
+
+			if tc.useTLS {
+				state := client.UnderlyingConn().(*tls.Conn).ConnectionState()
+				assert.Equal(t, tls.CipherSuiteName(state.CipherSuite), part.MetaGetStr("http_server_tls_cipher_suite"))
+				assert.Equal(t, "TLSv1.3", part.MetaGetStr("http_server_tls_version"))
+			} else {
+				for _, key := range []string{"http_server_tls_version", "http_server_tls_cipher_suite"} {
+					_, exists := part.MetaGetMut(key)
+					assert.False(t, exists, "unexpected %s on a plain connection", key)
+				}
+			}
+			if tc.clientCert {
+				assert.Equal(t, subject, part.MetaGetStr("http_server_tls_subject"))
+			} else {
+				_, exists := part.MetaGetMut("http_server_tls_subject")
+				assert.False(t, exists, "unexpected subject without a verified client certificate")
+			}
+			require.NoError(t, ts.Ack(ctx, nil))
 		})
 	}
-
-	t.Run("tls_without_client_cert", func(t *testing.T) {
-		tCtx, done := context.WithTimeout(context.Background(), time.Minute)
-		defer done()
-
-		t.Parallel()
-
-		reg := apiRegGorillaMutWrapper{mut: mux.NewRouter()}
-		mgr, err := manager.New(manager.ResourceConfig{}, manager.OptSetAPIReg(reg))
-		require.NoError(t, err)
-
-		conf := parseYAMLInputConf(t, `
-http_server:
-  ws_path: /testws/{http_server_user_agent}
-  prefix_metadata_keys: false
-`)
-		h, err := mgr.NewInput(conf)
-		require.NoError(t, err)
-		defer func() {
-			h.TriggerStopConsuming()
-			assert.NoError(t, h.WaitForClose(tCtx))
-		}()
-
-		server := httptest.NewTLSServer(reg.mut)
-		defer server.Close()
-
-		purl, err := url.Parse(server.URL + "/testws/spoofed-path")
-		require.NoError(t, err)
-		purl.Scheme = "wss"
-		purl.RawQuery = spoofQuery()
-
-		dialer := websocket.Dialer{TLSClientConfig: server.Client().Transport.(*http.Transport).TLSClientConfig}
-		client, _, err := dialer.Dial(purl.String(), spoofHeaders())
-		require.NoError(t, err)
-		defer client.Close()
-
-		require.NoError(t, client.WriteMessage(websocket.BinaryMessage, []byte("hello wss")))
-
-		var ts message.Transaction
-		select {
-		case ts = <-h.TransactionChan():
-		case <-time.After(5 * time.Second):
-			t.Fatal("Timed out waiting for TLS websocket message")
-		}
-
-		part := ts.Payload.Get(0)
-		assert.Equal(t, "real-ws-agent/1.0", part.MetaGetStr("http_server_user_agent"))
-		assert.Equal(t, "/testws/spoofed-path", part.MetaGetStr("http_server_request_path"))
-		assert.Equal(t, http.MethodGet, part.MetaGetStr("http_server_verb"))
-		assert.Equal(t, "127.0.0.1", part.MetaGetStr("http_server_remote_ip"))
-		assert.Contains(t, []string{"TLSv1.2", "TLSv1.3"}, part.MetaGetStr("http_server_tls_version"))
-		assert.NotEmpty(t, part.MetaGetStr("http_server_tls_cipher_suite"))
-		assert.NotEqual(t, "TLS_SPOOFED_CIPHER", part.MetaGetStr("http_server_tls_cipher_suite"))
-		_, subjExists := part.MetaGetMut("http_server_tls_subject")
-		assert.False(t, subjExists, "non-mTLS websocket request must clear spoofed http_server_tls_subject")
-		require.NoError(t, ts.Ack(tCtx, nil))
-	})
-
-	t.Run("tls_with_verified_client_cert", func(t *testing.T) {
-		tCtx, done := context.WithTimeout(context.Background(), time.Minute)
-		defer done()
-
-		t.Parallel()
-
-		reg := apiRegGorillaMutWrapper{mut: mux.NewRouter()}
-		mgr, err := manager.New(manager.ResourceConfig{}, manager.OptSetAPIReg(reg))
-		require.NoError(t, err)
-
-		conf := parseYAMLInputConf(t, `
-http_server:
-  ws_path: /testws/{http_server_user_agent}
-  prefix_metadata_keys: false
-`)
-		h, err := mgr.NewInput(conf)
-		require.NoError(t, err)
-		defer func() {
-			h.TriggerStopConsuming()
-			assert.NoError(t, h.WaitForClose(tCtx))
-		}()
-
-		srvTLS, cliTLS, expSubject := newTestMTLSConfig(t)
-		server := httptest.NewUnstartedServer(reg.mut)
-		server.TLS = srvTLS
-		server.StartTLS()
-		defer server.Close()
-
-		purl, err := url.Parse(server.URL + "/testws/spoofed-path")
-		require.NoError(t, err)
-		purl.Scheme = "wss"
-		purl.RawQuery = spoofQuery()
-
-		dialer := websocket.Dialer{TLSClientConfig: cliTLS}
-		client, _, err := dialer.Dial(purl.String(), spoofHeaders())
-		require.NoError(t, err)
-		defer client.Close()
-
-		require.NoError(t, client.WriteMessage(websocket.BinaryMessage, []byte("hello mtls wss")))
-
-		var ts message.Transaction
-		select {
-		case ts = <-h.TransactionChan():
-		case <-time.After(5 * time.Second):
-			t.Fatal("Timed out waiting for mTLS websocket message")
-		}
-
-		part := ts.Payload.Get(0)
-		assert.Equal(t, "TLSv1.3", part.MetaGetStr("http_server_tls_version"))
-		assert.Equal(t, expSubject, part.MetaGetStr("http_server_tls_subject"))
-		assert.NotEmpty(t, part.MetaGetStr("http_server_tls_cipher_suite"))
-		assert.NotEqual(t, "TLS_SPOOFED_CIPHER", part.MetaGetStr("http_server_tls_cipher_suite"))
-		require.NoError(t, ts.Ack(tCtx, nil))
-	})
 }
 
 func TestHTTPServerHTTPPreservesAndClearsBuiltInMetadata(t *testing.T) {
-	tCtx, done := context.WithTimeout(context.Background(), time.Minute)
-	defer done()
-
 	t.Parallel()
+	tCtx, done := context.WithTimeout(t.Context(), time.Minute)
+	defer done()
 
 	reg := apiRegGorillaMutWrapper{mut: mux.NewRouter()}
 	mgr, err := manager.New(manager.ResourceConfig{}, manager.OptSetAPIReg(reg))
@@ -1267,8 +1174,8 @@ http_server:
 	var ts message.Transaction
 	select {
 	case ts = <-h.TransactionChan():
-	case <-time.After(5 * time.Second):
-		t.Fatal("Timed out waiting for HTTP message")
+	case <-tCtx.Done():
+		t.Fatal(tCtx.Err())
 	}
 
 	part := ts.Payload.Get(0)
@@ -1286,8 +1193,12 @@ http_server:
 		assert.False(t, exists, "expected %s to be deleted when absent on request", clearedKey)
 	}
 	require.NoError(t, ts.Ack(tCtx, nil))
-	<-doneReq
-	assert.Equal(t, http.StatusOK, rec.Code)
+	select {
+	case <-doneReq:
+		assert.Equal(t, http.StatusOK, rec.Code)
+	case <-tCtx.Done():
+		t.Fatal(tCtx.Err())
+	}
 }
 
 func TestHTTPServerWSRateLimit(t *testing.T) {
