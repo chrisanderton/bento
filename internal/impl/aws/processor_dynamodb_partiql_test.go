@@ -2,6 +2,7 @@ package aws
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -295,4 +296,54 @@ func TestDynamoDBPartiqlStatementErrorWithoutMessage(t *testing.T) {
 	require.Len(t, resBatch, 1)
 	require.Len(t, resBatch[0], 1)
 	assert.Error(t, resBatch[0][0].GetError())
+}
+
+func TestPartiQLConfiguredBloblangEnvironment(t *testing.T) {
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	bEnv := bloblang.NewEnvironment().WithoutFunctions("now")
+	require.NoError(t, bEnv.RegisterFunctionV2("local_table", bloblang.NewPluginSpec(), func(_ *bloblang.ParsedParams) (bloblang.Function, error) {
+		return func() (any, error) { return "Orders", nil }, nil
+	}))
+	env := service.NewEnvironment()
+	env.UseBloblangEnvironment(bEnv)
+
+	for _, tc := range []struct {
+		name, expression string
+		dynamic, reject  bool
+	}{
+		{"dynamic rejects removed function", "now()", true, true},
+		{"dynamic accepts local function", "local_table()", true, false},
+		{"static treats interpolation as text", "now()", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := fmt.Sprintf(`aws_dynamodb_partiql:
+  region: us-east-1
+  unsafe_dynamic_query: %t
+  query: 'SELECT * FROM "${! %s }"'
+  args_mapping: 'root = []'`, tc.dynamic, tc.expression)
+			t.Run("lint", func(t *testing.T) {
+				err := env.NewStreamBuilder().AddProcessorYAML(config)
+				if tc.reject {
+					require.ErrorContains(t, err, "unrecognised function", "lint accepted %s", tc.expression)
+				} else {
+					require.NoError(t, err)
+				}
+			})
+			t.Run("constructor", func(t *testing.T) {
+				// Construct and close the processor without sending a request.
+				spec := service.NewConfigSpec().Field(service.NewProcessorField(""))
+				conf, err := spec.ParseYAML(config, env)
+				require.NoError(t, err)
+				proc, err := conf.FieldProcessor()
+				if proc != nil {
+					require.NoError(t, proc.Close(t.Context()))
+				}
+				if tc.reject {
+					require.ErrorContains(t, err, "unrecognised function", "constructor accepted %s", tc.expression)
+				} else {
+					require.NoError(t, err)
+				}
+			})
+		})
+	}
 }
