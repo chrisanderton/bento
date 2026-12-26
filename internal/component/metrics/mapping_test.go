@@ -183,7 +183,7 @@ func TestNewMappingWithEnvironment(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "unrecognised function")
 
-	_, err = NewMappingWithEnvironment("import \"/etc/hosts\"\nroot = this", log.Noop(), pureEnv)
+	_, err = NewMappingWithEnvironment("import \"example.blobl\"\nroot = this", log.Noop(), pureEnv)
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "imports are disabled")
 
