@@ -69,3 +69,20 @@ func TestGeoIPCity(t *testing.T) {
 		})
 	}
 }
+
+func TestGeoIPMethodsExcludedFromOnlyPure(t *testing.T) {
+	pureEnv := bloblang.GlobalEnvironment().OnlyPure()
+	for _, expr := range []string{
+		`root = "81.2.69.192".geoip_city("./testdata/GeoIP2-City-Test.mmdb")`,
+		`root = "2001:220::80".geoip_country("./testdata/GeoIP2-Country-Test.mmdb")`,
+		`root = "214.0.0.0".geoip_asn("./testdata/GeoLite2-ASN-Test.mmdb")`,
+		`root = "149.101.100.0".geoip_enterprise("./testdata/GeoIP2-Enterprise-Test.mmdb")`,
+		`root = "81.2.69.0".geoip_anonymous_ip("./testdata/GeoIP2-Anonymous-IP-Test.mmdb")`,
+		`root = "207.179.48.0".geoip_connection_type("./testdata/GeoIP2-Connection-Type-Test.mmdb")`,
+		`root = "89.95.192.0".geoip_domain("./testdata/GeoIP2-Domain-Test.mmdb")`,
+		`root = "12.87.120.0".geoip_isp("./testdata/GeoIP2-ISP-Test.mmdb")`,
+	} {
+		_, err := pureEnv.Parse(expr)
+		require.ErrorContains(t, err, "unrecognised method", "OnlyPure accepted %s", expr)
+	}
+}
