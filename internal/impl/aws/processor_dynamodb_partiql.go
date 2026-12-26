@@ -8,6 +8,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
+	"github.com/warpstreamlabs/bento/internal/docs"
 	"github.com/warpstreamlabs/bento/internal/impl/aws/config"
 	"github.com/warpstreamlabs/bento/public/bloblang"
 	"github.com/warpstreamlabs/bento/public/service"
@@ -40,6 +41,18 @@ pipeline:
 `,
 		)
 
+	conf = conf.LinterFunc(func(ctx docs.LintContext, line, col int, value any) []docs.Lint {
+		m, ok := value.(map[string]any)
+		if !ok {
+			return nil
+		}
+		allowDyn, _ := m["unsafe_dynamic_query"].(bool)
+		if !allowDyn {
+			return nil
+		}
+		return docs.LintBloblangField(ctx, line, col, m["query"])
+	})
+
 	for _, f := range config.SessionFields() {
 		conf = conf.Field(f)
 	}
@@ -47,11 +60,6 @@ pipeline:
 	err := service.RegisterBatchProcessor(
 		"aws_dynamodb_partiql", conf,
 		func(conf *service.ParsedConfig, mgr *service.Resources) (service.BatchProcessor, error) {
-			sess, err := GetSession(context.TODO(), conf)
-			if err != nil {
-				return nil, err
-			}
-			client := dynamodb.NewFromConfig(sess)
 			query, err := conf.FieldString("query")
 			if err != nil {
 				return nil, err
@@ -67,10 +75,15 @@ pipeline:
 			var dynQuery *service.InterpolatedString
 			if allowDynQuery {
 				mgr.Logger().Warn("using unsafe_dynamic_query leaves you vulnerable to SQL injection attacks")
-				if dynQuery, err = service.NewInterpolatedString(query); err != nil {
-					return nil, fmt.Errorf("failed to parse query: %v", err)
+				if dynQuery, err = conf.FieldInterpolatedString("query"); err != nil {
+					return nil, fmt.Errorf("failed to parse query: %w", err)
 				}
 			}
+			sess, err := GetSession(context.TODO(), conf)
+			if err != nil {
+				return nil, err
+			}
+			client := dynamodb.NewFromConfig(sess)
 			return newDynamoDBPartiQL(mgr.Logger(), client, query, dynQuery, args), nil
 		})
 	if err != nil {

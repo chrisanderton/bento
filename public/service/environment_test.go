@@ -316,3 +316,75 @@ func TestEnvironment_RegisterRateLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestEnvironmentBloblangIsolationCoversMetricsAndStrictMode(t *testing.T) {
+	bEnv := bloblang.NewEnvironment().WithoutFunctions("now").WithDisabledImports()
+	require.NoError(t, bEnv.RegisterFunctionV2("custom_prefix", bloblang.NewPluginSpec(), func(_ *bloblang.ParsedParams) (bloblang.Function, error) {
+		return func() (any, error) {
+			return "app_", nil
+		}, nil
+	}))
+
+	env := service.NewEnvironment()
+	env.UseBloblangEnvironment(bEnv)
+
+	badMetricsYAML := `
+input:
+  generate:
+    count: 1
+    mapping: 'root = {}'
+metrics:
+  none: {}
+  mapping: 'root = now()'
+output:
+  drop: {}
+`
+	assert.Error(t, env.NewStreamBuilder().SetYAML(badMetricsYAML))
+
+	unlintedMetrics := env.NewStreamBuilder()
+	unlintedMetrics.DisableLinting()
+	require.NoError(t, unlintedMetrics.SetYAML(badMetricsYAML))
+	_, err := unlintedMetrics.Build()
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "unrecognised function")
+
+	unlintedStrict := env.NewStreamBuilder()
+	unlintedStrict.DisableLinting()
+	require.NoError(t, unlintedStrict.SetYAML(`
+input:
+  generate:
+    count: 1
+    mapping: 'root = {}'
+pipeline:
+  processors:
+    - bloblang: 'root = now()'
+output:
+  drop: {}
+logger:
+  level: OFF
+`))
+	strictStrm, err := unlintedStrict.BuildStrict()
+	require.NoError(t, err)
+	err = strictStrm.Run(context.Background())
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "unrecognised function")
+
+	goodBuilder := env.NewStreamBuilder()
+	require.NoError(t, goodBuilder.SetYAML(`
+input:
+  generate:
+    count: 1
+    interval: ""
+    mapping: 'root = {"v": custom_prefix()}'
+metrics:
+  none: {}
+  mapping: 'root = custom_prefix() + this'
+output:
+  drop: {}
+logger:
+  level: OFF
+`))
+	strm, err := goodBuilder.BuildStrict()
+	require.NoError(t, err)
+	require.NoError(t, strm.Run(context.Background()))
+}

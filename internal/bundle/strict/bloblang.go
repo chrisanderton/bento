@@ -8,7 +8,7 @@ import (
 
 func StrictBloblangEnvironment(nm bundle.NewManagement) *bloblang.Environment {
 	env := nm.BloblEnvironment()
-	newEnv := bloblang.NewEnvironment()
+	newEnv := env.EmptyCopy()
 
 	env.WalkFunctions(func(name string, spec query.FunctionSpec) {
 		_ = newEnv.RegisterFunction(spec, func(args *query.ParsedParams) (query.Function, error) {
@@ -20,7 +20,7 @@ func StrictBloblangEnvironment(nm bundle.NewManagement) *bloblang.Environment {
 				nm.GetOrSetGeneric(strictModeEnabledKey{}, true)
 			}
 
-			return query.AllFunctions.Init(name, args)
+			return env.InitFunction(name, args)
 		})
 	})
 
@@ -33,7 +33,7 @@ func StrictBloblangEnvironment(nm bundle.NewManagement) *bloblang.Environment {
 				// For compatible processors, set true if not already set
 				nm.GetOrSetGeneric(strictModeEnabledKey{}, true)
 			}
-			return query.AllMethods.Init(name, target, args)
+			return env.InitMethod(name, target, args)
 		})
 	})
 
