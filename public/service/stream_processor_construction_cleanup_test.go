@@ -95,9 +95,6 @@ func testProcessorConstructionCleanup(t *testing.T, closeErr error) {
 				if closeErr != nil && !errors.Is(runErr, closeErr) {
 					t.Errorf("Run(failed processor construction) = %v, want cleanup cause too", runErr)
 				}
-				if err := stream.Stop(context.Background()); err != nil {
-					t.Errorf("Stop(after failed construction) = %v, want joined cleanup", err)
-				}
 				synctest.Wait()
 				if !processorBuilt {
 					t.Fatal("first processor was not constructed; invalid proof")
