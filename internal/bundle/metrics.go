@@ -72,18 +72,22 @@ func (s *MetricsSet) Init(conf metrics.Config, nm NewManagement) (*metrics.Names
 		return nil, component.ErrInvalidType("metric", conf.Type)
 	}
 
+	var mapping *metrics.Mapping
+	if conf.Mapping != "" {
+		var err error
+		mapping, err = metrics.NewMappingWithEnvironment(conf.Mapping, nm.Logger(), nm.BloblEnvironment())
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	m, err := spec.constructor(conf, nm)
 	if err != nil {
 		return nil, err
 	}
-
 	ns := metrics.NewNamespaced(m)
-	if conf.Mapping != "" {
-		mmap, err := metrics.NewMappingWithEnvironment(conf.Mapping, nm.Logger(), nm.BloblEnvironment())
-		if err != nil {
-			return nil, err
-		}
-		ns = ns.WithMapping(mmap)
+	if mapping != nil {
+		ns = ns.WithMapping(mapping)
 	}
 	return ns, nil
 }

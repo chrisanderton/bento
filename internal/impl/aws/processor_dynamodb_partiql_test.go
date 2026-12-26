@@ -2,6 +2,7 @@ package aws
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -12,8 +13,6 @@ import (
 
 	"github.com/warpstreamlabs/bento/public/bloblang"
 	"github.com/warpstreamlabs/bento/public/service"
-
-	_ "github.com/warpstreamlabs/bento/internal/impl/pure"
 )
 
 type mockProcDynamoDB struct {
@@ -299,65 +298,52 @@ func TestDynamoDBPartiqlStatementErrorWithoutMessage(t *testing.T) {
 	assert.Error(t, resBatch[0][0].GetError())
 }
 
-func TestDynamoDBPartiqlHonorsCustomBloblangEnvironment(t *testing.T) {
-	bEnv := bloblang.NewEnvironment().WithoutFunctions("now").WithDisabledImports()
-	require.NoError(t, bEnv.RegisterFunctionV2("partiql_table", bloblang.NewPluginSpec(), func(_ *bloblang.ParsedParams) (bloblang.Function, error) {
-		return func() (any, error) {
-			return "Orders", nil
-		}, nil
+func TestPartiQLConfiguredBloblangEnvironment(t *testing.T) {
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	bEnv := bloblang.NewEnvironment().WithoutFunctions("now")
+	require.NoError(t, bEnv.RegisterFunctionV2("local_table", bloblang.NewPluginSpec(), func(_ *bloblang.ParsedParams) (bloblang.Function, error) {
+		return func() (any, error) { return "Orders", nil }, nil
 	}))
-
 	env := service.NewEnvironment()
 	env.UseBloblangEnvironment(bEnv)
 
-	rejectedDynamic := `
-input:
-  generate:
-    count: 1
-    mapping: 'root = {}'
-pipeline:
-  processors:
-    - aws_dynamodb_partiql:
-        unsafe_dynamic_query: true
-        query: 'SELECT * FROM "${! now() }"'
-        args_mapping: 'root = []'
-output:
-  drop: {}
-logger:
-  level: OFF
-`
-	assert.Error(t, env.NewStreamBuilder().SetYAML(rejectedDynamic))
-
-	unlinted := env.NewStreamBuilder()
-	unlinted.DisableLinting()
-	require.NoError(t, unlinted.SetYAML(rejectedDynamic))
-	strm, err := unlinted.Build()
-	require.NoError(t, err)
-	err = strm.Run(context.Background())
-	require.Error(t, err)
-	assert.ErrorContains(t, err, "unrecognised function")
-
-	staticLiteral := `
-pipeline:
-  processors:
-    - aws_dynamodb_partiql:
-        unsafe_dynamic_query: false
-        query: 'SELECT * FROM "Orders" WHERE Note = ''${! now() }'''
-        args_mapping: 'root = []'
-output:
-  drop: {}
-`
-	assert.NoError(t, env.NewStreamBuilder().SetYAML(staticLiteral))
-
-	allowedDynamic := `
-pipeline:
-  processors:
-    - aws_dynamodb_partiql:
-        unsafe_dynamic_query: true
-        query: 'SELECT * FROM "${! partiql_table() }"'
-        args_mapping: 'root = []'
-output:
-  drop: {}
-`
-	assert.NoError(t, env.NewStreamBuilder().SetYAML(allowedDynamic))
+	for _, tc := range []struct {
+		name, expression string
+		dynamic, reject  bool
+	}{
+		{"dynamic rejects removed function", "now()", true, true},
+		{"dynamic accepts local function", "local_table()", true, false},
+		{"static treats interpolation as text", "now()", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := fmt.Sprintf(`aws_dynamodb_partiql:
+  region: us-east-1
+  unsafe_dynamic_query: %t
+  query: 'SELECT * FROM "${! %s }"'
+  args_mapping: 'root = []'`, tc.dynamic, tc.expression)
+			t.Run("lint", func(t *testing.T) {
+				err := env.NewStreamBuilder().AddProcessorYAML(config)
+				if tc.reject {
+					require.ErrorContains(t, err, "unrecognised function", "lint accepted %s", tc.expression)
+				} else {
+					require.NoError(t, err)
+				}
+			})
+			t.Run("constructor", func(t *testing.T) {
+				// Construct and close the processor without sending a request.
+				spec := service.NewConfigSpec().Field(service.NewProcessorField(""))
+				conf, err := spec.ParseYAML(config, env)
+				require.NoError(t, err)
+				proc, err := conf.FieldProcessor()
+				if proc != nil {
+					require.NoError(t, proc.Close(t.Context()))
+				}
+				if tc.reject {
+					require.ErrorContains(t, err, "unrecognised function", "constructor accepted %s", tc.expression)
+				} else {
+					require.NoError(t, err)
+				}
+			})
+		})
+	}
 }

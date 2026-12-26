@@ -14,12 +14,22 @@ import (
 	"github.com/warpstreamlabs/bento/public/service"
 )
 
+func lintPartiQLQuery(ctx docs.LintContext, line, col int, value any) []docs.Lint {
+	fields, _ := value.(map[string]any)
+	dynamic, _ := fields["unsafe_dynamic_query"].(bool)
+	if !dynamic {
+		return nil
+	}
+	return docs.LintBloblangField(ctx, line, col, fields["query"])
+}
+
 func init() {
 	conf := service.NewConfigSpec().
 		Summary("Executes a PartiQL expression against a DynamoDB table for each message.").
 		Description("Both writes or reads are supported, when the query is a read the contents of the message will be replaced with the result. This processor is more efficient when messages are pre-batched as the whole batch will be executed in a single call.").
 		Categories("Integration").
 		Stable().
+		Field(service.NewInternalField(docs.FieldComponent().LinterFunc(lintPartiQLQuery))).
 		Field(service.NewStringField("query").Description("A PartiQL query to execute for each message.")).
 		Field(service.NewBoolField("unsafe_dynamic_query").Description("Whether to enable dynamic queries that support interpolation functions.").Advanced().Default(false)).
 		Field(service.NewBloblangField("args_mapping").
@@ -40,18 +50,6 @@ pipeline:
           ]
 `,
 		)
-
-	conf = conf.LinterFunc(func(ctx docs.LintContext, line, col int, value any) []docs.Lint {
-		m, ok := value.(map[string]any)
-		if !ok {
-			return nil
-		}
-		allowDyn, _ := m["unsafe_dynamic_query"].(bool)
-		if !allowDyn {
-			return nil
-		}
-		return docs.LintBloblangField(ctx, line, col, m["query"])
-	})
 
 	for _, f := range config.SessionFields() {
 		conf = conf.Field(f)
