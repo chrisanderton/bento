@@ -26,6 +26,8 @@ type Stream struct {
 	shutSig *shutdown.Signaller
 	onStart func()
 
+	initialized chan struct{}
+
 	conf   stream.Config
 	mgr    *manager.Type
 	stats  metrics.Type
@@ -43,14 +45,15 @@ func newStream(
 	onStart func(),
 ) *Stream {
 	return &Stream{
-		conf:    conf,
-		httpAPI: httpAPI,
-		mgr:     mgr,
-		stats:   stats,
-		tracer:  tracer,
-		logger:  logger,
-		shutSig: shutdown.NewSignaller(),
-		onStart: onStart,
+		conf:        conf,
+		httpAPI:     httpAPI,
+		mgr:         mgr,
+		stats:       stats,
+		tracer:      tracer,
+		logger:      logger,
+		shutSig:     shutdown.NewSignaller(),
+		onStart:     onStart,
+		initialized: make(chan struct{}),
 	}
 }
 
@@ -71,6 +74,7 @@ func (s *Stream) Run(ctx context.Context) (err error) {
 		return
 	}
 
+	close(s.initialized)
 	if s.httpAPI != nil {
 		go func() {
 			_ = s.httpAPI.ListenAndServe()
@@ -84,6 +88,14 @@ func (s *Stream) Run(ctx context.Context) (err error) {
 	case <-ctx.Done():
 	}
 	return ctx.Err()
+}
+
+// Initialized returns a channel that closes once Run has successfully
+// connected the pipeline stages, before the asynchronous consumer starts.
+// The channel is available before Run. It stays open if startup fails.
+// Check Run for errors and IsReady for current connectivity.
+func (s *Stream) Initialized() <-chan struct{} {
+	return s.initialized
 }
 
 // StopWithin attempts to close the stream within the specified timeout period.
