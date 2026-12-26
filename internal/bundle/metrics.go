@@ -79,7 +79,7 @@ func (s *MetricsSet) Init(conf metrics.Config, nm NewManagement) (*metrics.Names
 
 	ns := metrics.NewNamespaced(m)
 	if conf.Mapping != "" {
-		mmap, err := metrics.NewMapping(conf.Mapping, nm.Logger())
+		mmap, err := metrics.NewMappingWithEnvironment(conf.Mapping, nm.Logger(), nm.BloblEnvironment())
 		if err != nil {
 			return nil, err
 		}

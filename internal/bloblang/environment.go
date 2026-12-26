@@ -47,6 +47,25 @@ func NewEmptyEnvironment() *Environment {
 	}
 }
 
+// EmptyCopy creates a copy of e preserving its importer and recursion settings
+// while starting with empty function and method sets.
+func (e *Environment) EmptyCopy() *Environment {
+	env := *e
+	env.pCtx.Functions = query.NewFunctionSet()
+	env.pCtx.Methods = query.NewMethodSet()
+	return &env
+}
+
+// InitFunction initializes a function registered on e.
+func (e *Environment) InitFunction(name string, args *query.ParsedParams) (query.Function, error) {
+	return e.pCtx.InitFunction(name, args)
+}
+
+// InitMethod initializes a method registered on e.
+func (e *Environment) InitMethod(name string, target query.Function, args *query.ParsedParams) (query.Function, error) {
+	return e.pCtx.InitMethod(name, target, args)
+}
+
 // NewField attempts to parse and create a dynamic field expression from a
 // string. If the expression is invalid an error is returned.
 //

@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/warpstreamlabs/bento/internal/bloblang"
+	"github.com/warpstreamlabs/bento/internal/bloblang/query"
 	"github.com/warpstreamlabs/bento/internal/bundle"
 	"github.com/warpstreamlabs/bento/internal/bundle/strict"
 	"github.com/warpstreamlabs/bento/internal/component/testutil"
@@ -325,4 +327,43 @@ processors:
 	require.Len(t, msgs, 1)
 	assert.Equal(t, 1, msgs[0].Len())
 	assert.Equal(t, "nice", string(msgs[0].Get(0).AsBytes()))
+}
+
+func TestStrictBloblangEnvironmentPreservesRestrictionsAndCustomRegistrations(t *testing.T) {
+	restricted := bloblang.GlobalEnvironment().OnlyPure().WithDisabledImports()
+	require.NoError(t, restricted.RegisterFunction(
+		query.NewFunctionSpec(query.FunctionCategoryGeneral, "strict_env_only_fn", ""),
+		func(_ *query.ParsedParams) (query.Function, error) {
+			return query.ClosureFunction("strict_env_only_fn", func(_ query.FunctionContext) (any, error) {
+				return "custom-ok", nil
+			}, nil), nil
+		},
+	))
+
+	baseOpts := append(
+		[]manager.OptFunc{manager.OptSetBloblangEnvironment(restricted)},
+		strict.OptSetStrictModeFromManager()...,
+	)
+	mgr, err := manager.New(manager.ResourceConfig{}, baseOpts...)
+	require.NoError(t, err)
+
+	for _, rejectedYAML := range []string{
+		`mapping: 'root = env("HOME")'`,
+		"mapping: |\n  import \"/etc/hosts\"\n  root = this",
+	} {
+		pConf, err := testutil.ProcessorFromYAML(rejectedYAML)
+		require.NoError(t, err)
+		_, err = mgr.NewProcessor(pConf)
+		require.Error(t, err, rejectedYAML)
+	}
+
+	pConf, err := testutil.ProcessorFromYAML(`mapping: 'root = strict_env_only_fn()'`)
+	require.NoError(t, err)
+	proc, err := mgr.NewProcessor(pConf)
+	require.NoError(t, err)
+
+	msgs, res := proc.ProcessBatch(context.Background(), message.QuickBatch([][]byte{[]byte(`{}`)}))
+	require.NoError(t, res)
+	require.Len(t, msgs, 1)
+	assert.Equal(t, "custom-ok", string(msgs[0].Get(0).AsBytes()))
 }

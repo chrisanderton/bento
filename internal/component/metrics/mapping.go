@@ -21,12 +21,22 @@ type Mapping struct {
 	staticVars map[string]any
 }
 
-// NewMapping parses a Bloblang mapping and returns a metrics mapping.
+// NewMapping parses a Bloblang mapping against the global environment and
+// returns a metrics mapping.
 func NewMapping(mapping string, logger log.Modular) (*Mapping, error) {
+	return NewMappingWithEnvironment(mapping, logger, nil)
+}
+
+// NewMappingWithEnvironment parses a Bloblang mapping against env, defaulting
+// to the global environment when env is nil, and returns a metrics mapping.
+func NewMappingWithEnvironment(mapping string, logger log.Modular, env *bloblang.Environment) (*Mapping, error) {
 	if mapping == "" {
 		return &Mapping{m: nil, logger: logger}, nil
 	}
-	m, err := bloblang.GlobalEnvironment().NewMapping(mapping)
+	if env == nil {
+		env = bloblang.GlobalEnvironment()
+	}
+	m, err := env.NewMapping(mapping)
 	if err != nil {
 		if perr, ok := err.(*parser.Error); ok {
 			return nil, fmt.Errorf("%v", perr.ErrorAtPosition([]rune(mapping)))

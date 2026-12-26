@@ -12,6 +12,8 @@ import (
 
 	"github.com/warpstreamlabs/bento/public/bloblang"
 	"github.com/warpstreamlabs/bento/public/service"
+
+	_ "github.com/warpstreamlabs/bento/internal/impl/pure"
 )
 
 type mockProcDynamoDB struct {
@@ -295,4 +297,67 @@ func TestDynamoDBPartiqlStatementErrorWithoutMessage(t *testing.T) {
 	require.Len(t, resBatch, 1)
 	require.Len(t, resBatch[0], 1)
 	assert.Error(t, resBatch[0][0].GetError())
+}
+
+func TestDynamoDBPartiqlHonorsCustomBloblangEnvironment(t *testing.T) {
+	bEnv := bloblang.NewEnvironment().WithoutFunctions("now").WithDisabledImports()
+	require.NoError(t, bEnv.RegisterFunctionV2("partiql_table", bloblang.NewPluginSpec(), func(_ *bloblang.ParsedParams) (bloblang.Function, error) {
+		return func() (any, error) {
+			return "Orders", nil
+		}, nil
+	}))
+
+	env := service.NewEnvironment()
+	env.UseBloblangEnvironment(bEnv)
+
+	rejectedDynamic := `
+input:
+  generate:
+    count: 1
+    mapping: 'root = {}'
+pipeline:
+  processors:
+    - aws_dynamodb_partiql:
+        unsafe_dynamic_query: true
+        query: 'SELECT * FROM "${! now() }"'
+        args_mapping: 'root = []'
+output:
+  drop: {}
+logger:
+  level: OFF
+`
+	assert.Error(t, env.NewStreamBuilder().SetYAML(rejectedDynamic))
+
+	unlinted := env.NewStreamBuilder()
+	unlinted.DisableLinting()
+	require.NoError(t, unlinted.SetYAML(rejectedDynamic))
+	strm, err := unlinted.Build()
+	require.NoError(t, err)
+	err = strm.Run(context.Background())
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "unrecognised function")
+
+	staticLiteral := `
+pipeline:
+  processors:
+    - aws_dynamodb_partiql:
+        unsafe_dynamic_query: false
+        query: 'SELECT * FROM "Orders" WHERE Note = ''${! now() }'''
+        args_mapping: 'root = []'
+output:
+  drop: {}
+`
+	assert.NoError(t, env.NewStreamBuilder().SetYAML(staticLiteral))
+
+	allowedDynamic := `
+pipeline:
+  processors:
+    - aws_dynamodb_partiql:
+        unsafe_dynamic_query: true
+        query: 'SELECT * FROM "${! partiql_table() }"'
+        args_mapping: 'root = []'
+output:
+  drop: {}
+`
+	assert.NoError(t, env.NewStreamBuilder().SetYAML(allowedDynamic))
 }
