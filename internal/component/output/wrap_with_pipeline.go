@@ -2,6 +2,7 @@ package output
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	"github.com/warpstreamlabs/bento/internal/component"
@@ -17,16 +18,11 @@ type WithPipeline struct {
 	pipe iprocessor.Pipeline
 }
 
-// WrapWithPipeline routes a processing pipeline directly into an output and
-// returns a type that manages both and acts like an ordinary output.
-func WrapWithPipeline(out Streamed, pipeConstructor iprocessor.PipelineConstructorFunc) (*WithPipeline, error) {
-	pipe, err := pipeConstructor()
-	if err != nil {
-		return nil, err
-	}
-
+func attachPipeline(out Streamed, pipe iprocessor.Pipeline) (*WithPipeline, error) {
 	if err := out.Consume(pipe.TransactionChan()); err != nil {
-		return nil, err
+		out.TriggerCloseNow()
+		pipe.TriggerCloseNow()
+		return nil, errors.Join(err, out.WaitForClose(context.Background()), pipe.WaitForClose(context.Background()))
 	}
 	return &WithPipeline{
 		out:  out,
@@ -34,12 +30,42 @@ func WrapWithPipeline(out Streamed, pipeConstructor iprocessor.PipelineConstruct
 	}, nil
 }
 
-// WrapWithPipelines wraps an output with a variadic number of pipelines.
-func WrapWithPipelines(out Streamed, pipeConstructors ...iprocessor.PipelineConstructorFunc) (Streamed, error) {
-	var err error
-	for _, pipeConstructor := range slices.Backward(pipeConstructors) {
-		if out, err = WrapWithPipeline(out, pipeConstructor); err != nil {
-			return nil, err
+// NewWithPipelines builds processors before opening the output. Some outputs
+// only signal completion from a loop started by Consume, so a failed processor
+// constructor cannot safely wait for an unstarted output.
+func NewWithPipelines(newOutput func() (Streamed, error), constructors ...iprocessor.PipelineConstructorFunc) (Streamed, error) {
+	if len(constructors) == 0 {
+		return newOutput()
+	}
+
+	pending := make([]iprocessor.Pipeline, 0, len(constructors))
+	rollback := func(err error) error {
+		for _, pipe := range pending {
+			pipe.TriggerCloseNow()
+		}
+		for _, pipe := range pending {
+			err = errors.Join(err, pipe.WaitForClose(context.Background()))
+		}
+		return err
+	}
+
+	for _, construct := range slices.Backward(constructors) {
+		pipe, err := construct()
+		if err != nil {
+			return nil, rollback(err)
+		}
+		pending = append(pending, pipe)
+	}
+	out, err := newOutput()
+	if err != nil {
+		return nil, rollback(err)
+	}
+	for len(pending) > 0 {
+		// attachPipeline takes ownership of both arguments, even on failure.
+		pipe := pending[0]
+		pending = pending[1:]
+		if out, err = attachPipeline(out, pipe); err != nil {
+			return nil, rollback(err)
 		}
 	}
 	return out, nil
