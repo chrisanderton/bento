@@ -317,74 +317,71 @@ func TestEnvironment_RegisterRateLimit(t *testing.T) {
 	}
 }
 
-func TestEnvironmentBloblangIsolationCoversMetricsAndStrictMode(t *testing.T) {
-	bEnv := bloblang.NewEnvironment().WithoutFunctions("now").WithDisabledImports()
-	require.NoError(t, bEnv.RegisterFunctionV2("custom_prefix", bloblang.NewPluginSpec(), func(_ *bloblang.ParsedParams) (bloblang.Function, error) {
-		return func() (any, error) {
-			return "app_", nil
-		}, nil
+func TestConfiguredBloblangEnvironment(t *testing.T) {
+	bEnv := bloblang.NewEnvironment().WithoutFunctions("now").WithoutMethods("uppercase").WithDisabledImports()
+	require.NoError(t, bEnv.RegisterFunctionV2("local_prefix", bloblang.NewPluginSpec(), func(_ *bloblang.ParsedParams) (bloblang.Function, error) {
+		return func() (any, error) { return "app_", nil }, nil
 	}))
-
+	require.NoError(t, bEnv.RegisterMethodV2("local_identity", bloblang.NewPluginSpec(), func(_ *bloblang.ParsedParams) (bloblang.Method, error) {
+		return func(v any) (any, error) { return v, nil }, nil
+	}))
 	env := service.NewEnvironment()
 	env.UseBloblangEnvironment(bEnv)
 
-	badMetricsYAML := `
-input:
-  generate:
-    count: 1
-    mapping: 'root = {}'
-metrics:
-  none: {}
-  mapping: 'root = now()'
-output:
-  drop: {}
-`
-	assert.Error(t, env.NewStreamBuilder().SetYAML(badMetricsYAML))
-
-	unlintedMetrics := env.NewStreamBuilder()
-	unlintedMetrics.DisableLinting()
-	require.NoError(t, unlintedMetrics.SetYAML(badMetricsYAML))
-	_, err := unlintedMetrics.Build()
-	require.Error(t, err)
-	assert.ErrorContains(t, err, "unrecognised function")
-
-	unlintedStrict := env.NewStreamBuilder()
-	unlintedStrict.DisableLinting()
-	require.NoError(t, unlintedStrict.SetYAML(`
-input:
-  generate:
-    count: 1
-    mapping: 'root = {}'
-pipeline:
-  processors:
-    - bloblang: 'root = now()'
-output:
-  drop: {}
-logger:
-  level: OFF
-`))
-	strictStrm, err := unlintedStrict.BuildStrict()
-	require.NoError(t, err)
-	err = strictStrm.Run(context.Background())
-	require.Error(t, err)
-	assert.ErrorContains(t, err, "unrecognised function")
-
-	goodBuilder := env.NewStreamBuilder()
-	require.NoError(t, goodBuilder.SetYAML(`
+	const stream = `
 input:
   generate:
     count: 1
     interval: ""
-    mapping: 'root = {"v": custom_prefix()}'
-metrics:
-  none: {}
-  mapping: 'root = custom_prefix() + this'
+    mapping: 'root = {}'
 output:
   drop: {}
 logger:
   level: OFF
+`
+	t.Run("metrics rejects removed function", func(t *testing.T) {
+		const config = stream + `metrics:
+  none: {}
+  mapping: 'root = now()'
+`
+		require.ErrorContains(t, env.NewStreamBuilder().SetYAML(config), "unrecognised function")
+		builder := env.NewStreamBuilder()
+		builder.DisableLinting()
+		require.NoError(t, builder.SetYAML(config))
+		_, err := builder.Build()
+		require.ErrorContains(t, err, "unrecognised function", "Build accepted now() in metrics.mapping")
+	})
+	t.Run("metrics accepts local function", func(t *testing.T) {
+		builder := env.NewStreamBuilder()
+		require.NoError(t, builder.SetYAML(stream+`metrics:
+  none: {}
+  mapping: 'root = local_prefix() + this'
 `))
-	strm, err := goodBuilder.BuildStrict()
-	require.NoError(t, err)
-	require.NoError(t, strm.Run(context.Background()))
+		s, err := builder.Build()
+		require.NoError(t, err)
+		require.NoError(t, s.Run(t.Context()))
+	})
+	for _, tc := range []struct {
+		name, mapping, wantErr string
+	}{
+		{"rejects removed function", "root = now()", "unrecognised function"},
+		{"rejects removed method", `root = "test".uppercase()`, "unrecognised method"},
+		{"rejects disabled import", "import \"example.blobl\"\nroot = this", "imports are disabled"},
+		{"accepts local function", "root = local_prefix()", ""},
+		{"accepts local method", "root = this.local_identity()", ""},
+	} {
+		t.Run("strict "+tc.name, func(t *testing.T) {
+			builder := env.NewStreamBuilder()
+			builder.DisableLinting()
+			require.NoError(t, builder.SetYAML(stream+fmt.Sprintf("pipeline:\n  processors:\n    - mapping: %q\n", tc.mapping)))
+			s, err := builder.BuildStrict()
+			require.NoError(t, err)
+			err = s.Run(t.Context())
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr, "Run must reject %s in strict mode", tc.mapping)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
 }

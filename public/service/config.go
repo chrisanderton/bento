@@ -477,13 +477,6 @@ func (c *ConfigSpec) LintRule(blobl string) *ConfigSpec {
 	return c
 }
 
-// LinterFunc adds an internal Go linting function to the ConfigSpec. This
-// method is for internal use only.
-func (c *ConfigSpec) LinterFunc(fn docs.LintFunc) *ConfigSpec {
-	c.component.Config = c.component.Config.LinterFunc(fn)
-	return c
-}
-
 //------------------------------------------------------------------------------
 
 // ConfigView is a struct returned by a Bento service environment when walking

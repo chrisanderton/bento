@@ -347,20 +347,21 @@ func TestStrictBloblangEnvironmentPreservesRestrictionsAndCustomRegistrations(t 
 	mgr, err := manager.New(manager.ResourceConfig{}, baseOpts...)
 	require.NoError(t, err)
 
-	for _, rejectedYAML := range []string{
-		`mapping: 'root = env("HOME")'`,
-		"mapping: |\n  import \"/etc/hosts\"\n  root = this",
+	for rejectedYAML, wantErr := range map[string]string{
+		`mapping: 'root = env("HOME")'`:                         "unrecognised function",
+		"mapping: |\n  import \"example.blobl\"\n  root = this": "imports are disabled",
 	} {
 		pConf, err := testutil.ProcessorFromYAML(rejectedYAML)
 		require.NoError(t, err)
 		_, err = mgr.NewProcessor(pConf)
-		require.Error(t, err, rejectedYAML)
+		require.ErrorContains(t, err, wantErr, rejectedYAML)
 	}
 
 	pConf, err := testutil.ProcessorFromYAML(`mapping: 'root = strict_env_only_fn()'`)
 	require.NoError(t, err)
 	proc, err := mgr.NewProcessor(pConf)
 	require.NoError(t, err)
+	defer func() { assert.NoError(t, proc.Close(t.Context())) }()
 
 	msgs, res := proc.ProcessBatch(context.Background(), message.QuickBatch([][]byte{[]byte(`{}`)}))
 	require.NoError(t, res)
