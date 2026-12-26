@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/Jeffail/shutdown"
@@ -23,7 +24,8 @@ type Processor struct {
 
 	messagesIn <-chan message.Transaction
 
-	shutSig *shutdown.Signaller
+	shutSig  *shutdown.Signaller
+	closeErr error // Written before the stopped signal.
 }
 
 // NewProcessor returns a new message processing pipeline.
@@ -45,11 +47,13 @@ func (p *Processor) loop() {
 
 	defer func() {
 		// closeNowCtx can already be canceled when cleanup starts.
+		var errs []error
 		for _, c := range p.msgProcessors {
 			if err := c.Close(context.Background()); err != nil {
-				break
+				errs = append(errs, err)
 			}
 		}
+		p.closeErr = errors.Join(errs...)
 
 		close(p.messagesOut)
 		p.shutSig.TriggerHasStopped()
@@ -173,5 +177,5 @@ func (p *Processor) WaitForClose(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	return nil
+	return p.closeErr
 }

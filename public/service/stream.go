@@ -159,13 +159,18 @@ func (s *Stream) Stop(ctx context.Context) (err error) {
 		_ = closeHTTP(context.Background())
 	}()
 
-	if err = strm.Stop(ctx); err != nil {
+	if err = strm.Stop(ctx); err != nil && ctx.Err() != nil {
 		return
 	}
 
 	s.mgr.TriggerStopConsuming()
-	if err = s.mgr.WaitForClose(ctx); err != nil {
-		return
+	// A failed processor close must not skip shared resource cleanup.
+	managerErr := s.mgr.WaitForClose(ctx)
+	if err != nil {
+		return errors.Join(err, managerErr)
+	}
+	if managerErr != nil {
+		return managerErr
 	}
 
 	if err = closeStats(); err != nil {
