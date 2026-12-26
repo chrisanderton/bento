@@ -44,9 +44,9 @@ func (p *Processor) loop() {
 	defer cnDone()
 
 	defer func() {
-		// Signal all children to close.
+		// closeNowCtx can already be canceled when cleanup starts.
 		for _, c := range p.msgProcessors {
-			if err := c.Close(closeNowCtx); err != nil {
+			if err := c.Close(context.Background()); err != nil {
 				break
 			}
 		}

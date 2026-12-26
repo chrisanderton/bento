@@ -52,16 +52,10 @@ func NewPool(threads int, log log.Modular, msgProcessors ...processor.V1) (*Pool
 
 // loop is the processing loop of this pipeline.
 func (p *Pool) loop() {
-	// Note this is currently kept open as we only have our children as a
-	// shutdown mechanism. This puts trust in individual processor pipelines, if
-	// that's not realistic we can consider adding a close now to the
-	// TriggerCloseNow method.
-	closeNowCtx, cnDone := p.shutSig.HardStopCtx(context.Background())
-	defer cnDone()
-
 	defer func() {
+		// A hard stop cancels message processing. The workers still own cleanup.
 		for _, c := range p.workers {
-			if err := c.WaitForClose(closeNowCtx); err != nil {
+			if err := c.WaitForClose(context.Background()); err != nil {
 				break
 			}
 		}
