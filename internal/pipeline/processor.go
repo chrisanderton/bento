@@ -171,16 +171,16 @@ func (p *Processor) TriggerCloseNow() {
 	p.shutSig.TriggerHardStop()
 	p.lifecycleOnce.Do(func() {
 		go func() {
-			p.prestartCloseErr = closeUnstartedProcessors(p.msgProcessors)
+			p.prestartCloseErr = CloseProcessors(p.msgProcessors)
 			close(p.messagesOut)
 			p.shutSig.TriggerHasStopped()
 		}()
 	})
 }
 
-// closeUnstartedProcessors releases constructed processors without executing a
+// CloseProcessors releases constructed processors without executing a
 // message. A failure must not prevent the remaining processors from closing.
-func closeUnstartedProcessors(processors []processor.V1) error {
+func CloseProcessors(processors []processor.V1) error {
 	var errs []error
 	for _, c := range processors {
 		if err := c.Close(context.Background()); err != nil {

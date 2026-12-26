@@ -53,19 +53,19 @@ func TracedBundle(b *bundle.Environment) (*bundle.Environment, *Summary) {
 			pcf = processors.AppendFromConfig(conf, nm, pcf...)
 			conf.Processors = nil
 
-			o, err := b.OutputInit(conf, nm)
-			if err != nil {
-				return nil, err
-			}
+			return output.NewWithPipelines(func() (output.Streamed, error) {
+				o, err := b.OutputInit(conf, nm)
+				if err != nil {
+					return nil, err
+				}
 
-			key := nm.Label()
-			if key == "" {
-				key = "root." + query.SliceToDotPath(nm.Path()...)
-			}
-			oEvents, ctr := summary.wOutputEvents(key)
-			o = traceOutput(oEvents, ctr, o)
-
-			return output.WrapWithPipelines(o, pcf...)
+				key := nm.Label()
+				if key == "" {
+					key = "root." + query.SliceToDotPath(nm.Path()...)
+				}
+				oEvents, ctr := summary.wOutputEvents(key)
+				return traceOutput(oEvents, ctr, o), nil
+			}, pcf...)
 		}, spec)
 	}
 
