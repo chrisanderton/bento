@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -25,7 +26,8 @@ type Pool struct {
 	messagesIn  <-chan message.Transaction
 	messagesOut chan message.Transaction
 
-	shutSig *shutdown.Signaller
+	shutSig  *shutdown.Signaller
+	closeErr error // Written before the stopped signal.
 }
 
 // NewPool creates a new processing pool.
@@ -54,11 +56,13 @@ func NewPool(threads int, log log.Modular, msgProcessors ...processor.V1) (*Pool
 func (p *Pool) loop() {
 	defer func() {
 		// A hard stop cancels message processing. The workers still own cleanup.
+		var errs []error
 		for _, c := range p.workers {
 			if err := c.WaitForClose(context.Background()); err != nil {
-				break
+				errs = append(errs, err)
 			}
 		}
+		p.closeErr = errors.Join(errs...)
 
 		close(p.messagesOut)
 		p.shutSig.TriggerHasStopped()
@@ -157,5 +161,5 @@ func (p *Pool) WaitForClose(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	return nil
+	return p.closeErr
 }
