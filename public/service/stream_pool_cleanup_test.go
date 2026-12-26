@@ -56,7 +56,9 @@ func TestForcedStopRetainsProcessorPoolCleanup(t *testing.T) {
 		if err := push(runCtx, service.NewMessage([]byte("processed"))); err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		// Stream.Stop switches to a forced stop after three quarters of the
+		// deadline. The virtual clock advances while the processor stays blocked.
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		started := time.Now()
 		err = stream.Stop(ctx)
