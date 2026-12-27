@@ -10,7 +10,6 @@ import (
 
 	"github.com/Masterminds/sprig/v3"
 
-	"github.com/warpstreamlabs/bento/public/bloblang"
 	"github.com/warpstreamlabs/bento/public/service"
 )
 
@@ -124,8 +123,8 @@ func NewTemplateProcessorFromConfig(conf *service.ParsedConfig, mgr *service.Res
 		}
 
 		functions = make(template.FuncMap, len(functionsMap)+1)
-		for name, fn := range functionsMap {
-			blob, err := bloblang.Parse(fn)
+		for name := range functionsMap {
+			blob, err := conf.FieldBloblang(tpFieldFunctions, name)
 			if err != nil {
 				return nil, err
 			}
