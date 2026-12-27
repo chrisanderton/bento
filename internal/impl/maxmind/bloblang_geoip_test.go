@@ -57,6 +57,7 @@ func TestGeoIPCity(t *testing.T) {
 		},
 	}
 
+	pureEnv := bloblang.GlobalEnvironment().OnlyPure()
 	for _, test := range testCases {
 		t.Run(test.name, func(t *testing.T) {
 			exec, err := bloblang.Parse(test.input)
@@ -66,6 +67,9 @@ func TestGeoIPCity(t *testing.T) {
 			require.NoError(t, err)
 
 			assert.Equal(t, test.exp, res)
+
+			_, err = pureEnv.Parse(test.input)
+			require.ErrorContains(t, err, "unrecognised method", "OnlyPure must reject %s", test.input)
 		})
 	}
 }
