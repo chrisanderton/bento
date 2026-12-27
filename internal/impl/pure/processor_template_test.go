@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/warpstreamlabs/bento/public/bloblang"
 	"github.com/warpstreamlabs/bento/public/service"
 
 	ipure "github.com/warpstreamlabs/bento/internal/impl/pure"
@@ -175,4 +176,42 @@ sub_templates:
 	result, err := batch[0].AsBytes()
 	require.NoError(t, err)
 	assert.Equal(t, "hello world", string(result))
+}
+
+func TestTemplateProcessor_BloblangEnvironment(t *testing.T) {
+	bEnv := bloblang.NewEnvironment()
+	err := bEnv.RegisterFunctionV2("local_greeting", bloblang.NewPluginSpec(), func(*bloblang.ParsedParams) (bloblang.Function, error) {
+		return func() (any, error) { return "hello", nil }, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := service.NewEnvironment()
+	env.UseBloblangEnvironment(bEnv)
+	conf, err := ipure.TemplateProcessorSpec().ParseYAML(`
+text: '{{ greet . }}'
+functions:
+  greet: 'root = local_greeting()'
+`, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proc, err := ipure.NewTemplateProcessorFromConfig(conf, service.MockResources())
+	if err != nil {
+		t.Fatalf("NewTemplateProcessorFromConfig(local_greeting) = %v, want no error", err)
+	}
+	defer func() {
+		if err := proc.Close(t.Context()); err != nil {
+			t.Errorf("Close() = %v, want nil", err)
+		}
+	}()
+
+	batch, err := proc.Process(t.Context(), service.NewMessage([]byte("{}")))
+	if err != nil || len(batch) != 1 {
+		t.Fatalf("Process({}) returned %d messages and %v, want one message and no error", len(batch), err)
+	}
+	got, err := batch[0].AsBytes()
+	if err != nil || string(got) != "hello" {
+		t.Errorf("greet({}) = %q, %v, want hello and no error", got, err)
+	}
 }
