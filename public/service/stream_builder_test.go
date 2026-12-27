@@ -1365,6 +1365,9 @@ func (tpl *mockPrintLogger) Println(v ...any) {
 }
 
 func (tpl *mockPrintLogger) Content() string {
+	tpl.mut.Lock()
+	defer tpl.mut.Unlock()
+
 	return tpl.buf.String()
 }
 
