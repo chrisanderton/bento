@@ -1240,6 +1240,14 @@ http_server:
 		for i, in := range input {
 			assert.Equal(t, in, string(ts.Payload.Get(i).AsBytes()))
 		}
+		first, second := ts.Payload.Get(0), ts.Payload.Get(1)
+		assert.Equal(t, "/testpost", first.MetaGetStr("http_server_request_path"))
+		first.MetaDelete("http_server_request_path")
+		first.MetaSetMut("extra", "first only")
+		assert.Equal(t, "/testpost", second.MetaGetStr("http_server_request_path"))
+		_, exists := second.MetaGetMut("extra")
+		assert.False(t, exists)
+
 		for i, o := range output {
 			ts.Payload.Get(i).SetBytes([]byte(o))
 		}
