@@ -795,6 +795,11 @@ func (h *httpServerInput) wsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The upgrade request is the same for every message. Keep the template
+	// private so each shallow copy can share its metadata until the first write.
+	wsMetaTemplate := message.NewPart(nil)
+	setHTTPServerRequestMetadata(wsMetaTemplate, r, h.conf.PrefixMetadataKeys)
+
 	var msgBytes []byte
 	for !h.shutSig.IsSoftStopSignalled() {
 		if msgBytes == nil {
@@ -825,11 +830,10 @@ func (h *httpServerInput) wsHandler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		msg := message.QuickBatch([][]byte{msgBytes})
+		part := wsMetaTemplate.ShallowCopy().SetBytes(msgBytes)
+		msg := message.Batch{part}
 		startedAt := time.Now()
 
-		part := msg.Get(0)
-		setHTTPServerRequestMetadata(part, r, h.conf.PrefixMetadataKeys)
 		tracing.InitSpans(h.mgr.Tracer(), "input_http_server_websocket", msg)
 
 		store := transaction.NewResultStore()
