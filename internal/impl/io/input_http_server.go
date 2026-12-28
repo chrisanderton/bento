@@ -455,7 +455,7 @@ func newHTTPServerInput(conf hsiConfig, mgr bundle.NewManagement) (input.Streame
 //------------------------------------------------------------------------------
 
 func (h *httpServerInput) extractMessageFromRequest(r *http.Request) (message.Batch, error) {
-	msg := message.QuickBatch(nil)
+	var bodies [][]byte
 
 	contentType := r.Header.Get("Content-Type")
 	if contentType == "" {
@@ -481,17 +481,19 @@ func (h *httpServerInput) extractMessageFromRequest(r *http.Request) (message.Ba
 			if msgBytes, err = io.ReadAll(p); err != nil {
 				return nil, err
 			}
-			msg = append(msg, message.NewPart(msgBytes))
+			bodies = append(bodies, msgBytes)
 		}
 	} else {
 		var msgBytes []byte
 		if msgBytes, err = io.ReadAll(r.Body); err != nil {
 			return nil, err
 		}
-		msg = append(msg, message.NewPart(msgBytes))
+		bodies = [][]byte{msgBytes}
 	}
 
-	_ = msg.Iter(func(i int, p *message.Part) error {
+	msg := make(message.Batch, len(bodies))
+	if len(bodies) > 0 {
+		p := message.NewPart(bodies[0])
 		for k, v := range r.Header {
 			if len(v) > 0 {
 				if h.conf.PrefixMetadataKeys {
@@ -546,8 +548,17 @@ func (h *httpServerInput) extractMessageFromRequest(r *http.Request) (message.Ba
 			}
 			p.MetaSetMut("http_server_tls_cipher_suite", tls.CipherSuiteName(r.TLS.CipherSuite))
 		}
-		return nil
-	})
+
+		if len(bodies) == 1 {
+			msg[0] = p
+		} else {
+			// Keep the original private so a change to any part, including
+			// the first, leaves the other parts' metadata intact.
+			for i, body := range bodies {
+				msg[i] = p.ShallowCopy().SetBytes(body)
+			}
+		}
+	}
 
 	textMapGeneric := map[string]any{}
 	for k, vals := range r.Header {
