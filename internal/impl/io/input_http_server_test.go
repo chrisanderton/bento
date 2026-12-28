@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	stdlog "log"
 	"mime"
 	"mime/multipart"
 	"net"
@@ -951,7 +952,7 @@ http_server:
 	}
 }
 
-func newTestMTLSConfig(t *testing.T) (serverTLS *tls.Config, clientTLS *tls.Config, expectedSubject string) {
+func newTestMTLSConfig(t testing.TB) (serverTLS *tls.Config, clientTLS *tls.Config, expectedSubject string) {
 	t.Helper()
 
 	newSignedCert := func(cn string, isCA bool, parent *x509.Certificate, parentKey *ecdsa.PrivateKey, eku x509.ExtKeyUsage) (*x509.Certificate, *ecdsa.PrivateKey, tls.Certificate) {
@@ -1080,48 +1081,126 @@ http_server:
 			client, _, err := dialer.DialContext(ctx, u.String(), headers.Clone())
 			require.NoError(t, err)
 			defer client.Close()
-			require.NoError(t, client.WriteMessage(websocket.BinaryMessage, []byte("hello ws")))
 
-			var ts message.Transaction
-			select {
-			case ts = <-h.TransactionChan():
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
-			}
-			part := ts.Payload.Get(0)
-			assert.Equal(t, []byte("hello ws"), part.AsBytes())
-			assert.Equal(t, "real-ws-agent/1.0", part.MetaGetStr("http_server_user_agent"))
-			assert.Equal(t, path, part.MetaGetStr("http_server_request_path"))
-			assert.Equal(t, http.MethodGet, part.MetaGetStr("http_server_verb"))
-			assert.Equal(t, "127.0.0.1", part.MetaGetStr("http_server_remote_ip"))
-			if tc.prefixKeys {
-				assert.Equal(t, "spoofed-query-ua", part.MetaGetStr("query_http_server_user_agent"))
-				assert.Equal(t, "spoofed-path", part.MetaGetStr("path_http_server_user_agent"))
-				assert.Equal(t, "spoofed-cookie-ua", part.MetaGetStr("cookie_http_server_user_agent"))
-				assert.Equal(t, "kept-query", part.MetaGetStr("query_custom_query"))
-				assert.Equal(t, "kept-cookie", part.MetaGetStr("cookie_custom_cookie"))
-			} else {
-				assert.Equal(t, "kept-query", part.MetaGetStr("custom_query"))
-				assert.Equal(t, "kept-cookie", part.MetaGetStr("custom_cookie"))
-			}
+			for i, body := range []string{"first", "second"} {
+				if err := client.WriteMessage(websocket.BinaryMessage, []byte(body)); err != nil {
+					t.Fatal(err)
+				}
+				var ts message.Transaction
+				select {
+				case ts = <-h.TransactionChan():
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+				part := ts.Payload.Get(0)
+				if got := string(part.AsBytes()); got != body {
+					t.Errorf("WebSocket payload = %q, want %q", got, body)
+				}
+				assert.Equal(t, "real-ws-agent/1.0", part.MetaGetStr("http_server_user_agent"))
+				assert.Equal(t, path, part.MetaGetStr("http_server_request_path"))
+				assert.Equal(t, http.MethodGet, part.MetaGetStr("http_server_verb"))
+				assert.Equal(t, "127.0.0.1", part.MetaGetStr("http_server_remote_ip"))
+				if tc.prefixKeys {
+					assert.Equal(t, "spoofed-query-ua", part.MetaGetStr("query_http_server_user_agent"))
+					assert.Equal(t, "spoofed-path", part.MetaGetStr("path_http_server_user_agent"))
+					assert.Equal(t, "spoofed-cookie-ua", part.MetaGetStr("cookie_http_server_user_agent"))
+					assert.Equal(t, "kept-query", part.MetaGetStr("query_custom_query"))
+					assert.Equal(t, "kept-cookie", part.MetaGetStr("cookie_custom_cookie"))
+				} else {
+					assert.Equal(t, "kept-query", part.MetaGetStr("custom_query"))
+					assert.Equal(t, "kept-cookie", part.MetaGetStr("custom_cookie"))
+				}
 
-			if tc.useTLS {
-				state := client.UnderlyingConn().(*tls.Conn).ConnectionState()
-				assert.Equal(t, tls.CipherSuiteName(state.CipherSuite), part.MetaGetStr("http_server_tls_cipher_suite"))
-				assert.Equal(t, "TLSv1.3", part.MetaGetStr("http_server_tls_version"))
-			} else {
-				for _, key := range []string{"http_server_tls_version", "http_server_tls_cipher_suite"} {
-					_, exists := part.MetaGetMut(key)
-					assert.False(t, exists, "unexpected %s on a plain connection", key)
+				if tc.useTLS {
+					state := client.UnderlyingConn().(*tls.Conn).ConnectionState()
+					assert.Equal(t, tls.CipherSuiteName(state.CipherSuite), part.MetaGetStr("http_server_tls_cipher_suite"))
+					assert.Equal(t, "TLSv1.3", part.MetaGetStr("http_server_tls_version"))
+				} else {
+					for _, key := range []string{"http_server_tls_version", "http_server_tls_cipher_suite"} {
+						_, exists := part.MetaGetMut(key)
+						assert.False(t, exists, "unexpected %s on a plain connection", key)
+					}
+				}
+				if tc.clientCert {
+					assert.Equal(t, subject, part.MetaGetStr("http_server_tls_subject"))
+				} else {
+					_, exists := part.MetaGetMut("http_server_tls_subject")
+					assert.False(t, exists, "unexpected subject without a verified client certificate")
+				}
+
+				if i == 0 {
+					part.MetaSetMut("http_server_user_agent", "mutated")
+					part.MetaSetMut("extra", "msg1-only")
+					part.MetaDelete("http_server_request_path")
+				} else if got, exists := part.MetaGetMut("extra"); exists {
+					t.Errorf("second message metadata extra = %v, want absent", got)
+				}
+				if err := ts.Ack(ctx, nil); err != nil {
+					t.Fatal(err)
 				}
 			}
-			if tc.clientCert {
-				assert.Equal(t, subject, part.MetaGetStr("http_server_tls_subject"))
-			} else {
-				_, exists := part.MetaGetMut("http_server_tls_subject")
-				assert.False(t, exists, "unexpected subject without a verified client certificate")
+		})
+	}
+}
+
+func BenchmarkHTTPServerWebsocketsMetadata(b *testing.B) {
+	for _, protocol := range []string{"plain", "mTLS"} {
+		b.Run(protocol, func(b *testing.B) {
+			ctx, cancel := context.WithTimeout(b.Context(), time.Minute)
+			defer cancel()
+			reg := apiRegGorillaMutWrapper{mut: mux.NewRouter()}
+			mgr, err := manager.New(manager.ResourceConfig{}, manager.OptSetAPIReg(reg))
+			if err != nil {
+				b.Fatal(err)
 			}
-			require.NoError(t, ts.Ack(ctx, nil))
+			h, err := mgr.NewInput(parseYAMLInputConf(b, "http_server: {ws_path: /ws}"))
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer func() {
+				h.TriggerStopConsuming()
+				if err := h.WaitForClose(ctx); err != nil {
+					b.Error(err)
+				}
+			}()
+
+			server := httptest.NewUnstartedServer(reg.mut)
+			// Keep socket shutdown logs out of the benchmark results.
+			server.Config.ErrorLog = stdlog.New(io.Discard, "", 0)
+			var dialer websocket.Dialer
+			scheme := "ws"
+			if protocol == "mTLS" {
+				scheme = "wss"
+				server.TLS, dialer.TLSClientConfig, _ = newTestMTLSConfig(b)
+				server.StartTLS()
+			} else {
+				server.Start()
+			}
+			defer server.Close()
+
+			endpoint := scheme + "://" + server.Listener.Addr().String() + "/ws?topic=events"
+			headers := http.Header{"User-Agent": {"bento"}, "Cookie": {"source=benchmark"}}
+			client, _, err := dialer.DialContext(ctx, endpoint, headers)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer client.Close()
+
+			payload := []byte("hello")
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := client.WriteMessage(websocket.BinaryMessage, payload); err != nil {
+					b.Fatal(err)
+				}
+				select {
+				case ts := <-h.TransactionChan():
+					if err := ts.Ack(ctx, nil); err != nil {
+						b.Fatal(err)
+					}
+				case <-ctx.Done():
+					b.Fatal(ctx.Err())
+				}
+			}
 		})
 	}
 }
