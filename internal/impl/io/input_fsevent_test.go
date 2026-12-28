@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,8 +40,10 @@ func fseventInput(t testing.TB, confPattern string, args ...any) input.Streamed 
 }
 
 type fsEvent struct {
-	path      string
-	operation string
+	path        string
+	operation   string
+	modTime     string
+	modTimeUnix string
 }
 
 func (e fsEvent) is(path string, operations ...string) bool {
@@ -59,8 +62,10 @@ func nextEvent(t *testing.T, ctx context.Context, i input.Streamed) fsEvent {
 
 		part := tran.Payload.Get(0)
 		e := fsEvent{
-			path:      part.MetaGetStr("fsevent_path"),
-			operation: part.MetaGetStr("fsevent_operation"),
+			path:        part.MetaGetStr("fsevent_path"),
+			operation:   part.MetaGetStr("fsevent_operation"),
+			modTime:     part.MetaGetStr("fsevent_mod_time"),
+			modTimeUnix: part.MetaGetStr("fsevent_mod_time_unix"),
 		}
 		return e
 	case <-ctx.Done():
@@ -110,25 +115,15 @@ fsevent:
 
 	require.NoError(t, os.WriteFile(testFile, []byte("modified content"), 0o644))
 
-	select {
-	case tran := <-i.TransactionChan():
-		require.NoError(t, tran.Ack(ctx, nil))
-		msg := tran.Payload
-		assert.Equal(t, 1, msg.Len())
-
-		// Check metadata fields
-		part := msg.Get(0)
-		assert.Equal(t, testFile, part.MetaGetStr("fsevent_path"))
-		assert.NotEmpty(t, part.MetaGetStr("fsevent_operation"))
-		assert.NotEmpty(t, part.MetaGetStr("fsevent_mod_time_unix"))
-		assert.NotEmpty(t, part.MetaGetStr("fsevent_mod_time"))
-
-		operation := part.MetaGetStr("fsevent_operation")
-		assert.Contains(t, operation, "WRITE")
-
-	case <-ctx.Done():
-		t.Fatal("timed out waiting for filesystem event")
+	e := nextEvent(t, ctx, i)
+	// A file attribute change can arrive before the write.
+	for e.is(testFile, "CHMOD") {
+		e = nextEvent(t, ctx, i)
 	}
+	assert.Equal(t, testFile, e.path)
+	assert.Contains(t, e.operation, "WRITE")
+	assert.NotEmpty(t, e.modTimeUnix)
+	assert.NotEmpty(t, e.modTime)
 }
 
 func TestFSEventCreateFile(t *testing.T) {
@@ -166,8 +161,9 @@ fsevent:
 
 	e := nextEvent(t, ctx, i)
 	assert.Equal(t, testFile, e.path)
-	// The operation should be REMOVE or CHMOD (some filesystems send CHMOD before REMOVE)
-	assert.Contains(t, e.operation, "CHMOD", "Expected CHMOD operation, got: %s", e.operation)
+	// Some filesystems report CHMOD before REMOVE.
+	assert.True(t, strings.Contains(e.operation, "REMOVE") || strings.Contains(e.operation, "CHMOD"),
+		"expected REMOVE or CHMOD, got %s", e.operation)
 }
 
 func TestFSEventMultipleDirs(t *testing.T) {
